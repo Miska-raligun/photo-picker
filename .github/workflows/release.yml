@@ -106,6 +106,18 @@ jobs:
         shell: bash
         run: rm -f .cargo/config.toml
 
+      # ort-sys 2.0.0-rc.12 places onnxruntime's DLLs (Windows: DirectML.dll)
+      # three levels above OUT_DIR, then in that dir's examples/ and deps/,
+      # assuming Cargo's old build-dir layout. Since Cargo 1.100 OUT_DIR is one
+      # level deeper (build/<pkg>/<hash>/out), so the target is
+      # target/release/build, whose examples/ and deps/ don't exist, and the
+      # build script panics. Create them. (The bundle ships only the .exe,
+      # as before.)
+      - name: Work around ort-sys DLL copy on Cargo's new build-dir layout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: mkdir -p target/release/build/examples target/release/build/deps
+
       - name: Build server (release, native target)
         shell: bash
         run: cargo build --release -p photo-pick-server --features onnx-download
