@@ -16,8 +16,13 @@ except the explicit VLM calls you trigger with your own key.
 
 - **Stage A — bursts**: groups photos taken close in time whose visual
   content is nearly identical (CLIP cosine ≥ 0.95 by default). Within
-  each burst, keeps the top K1 by *technical* score: exposure, white
-  balance, sharpness, noise (ISO-aware).
+  each burst, keeps the top K1 with a burst-specific blend that is mostly
+  sharpness and open eyes: sharpness is measured per cell on a 2560 px
+  image and compared on the cells where the burst is in focus, so a frame
+  whose focus slipped to the background loses. Aesthetic differences
+  between near-identical frames are mostly model noise and are shrunk
+  toward the burst mean. The frames that lose stay visible in their
+  composition group and are deleted by **Apply** like any other reject.
 - **Stage B — compositions**: re-groups the Stage A picks by visual
   composition similarity (CLIP cosine ≥ 0.93). Within each composition
   group, keeps the top K2 by a *final* score that blends technical,
@@ -46,10 +51,24 @@ except the explicit VLM calls you trigger with your own key.
   toning). Without photos to restyle you still get the file — from the
   references alone, with no contrast change and no preview.
   The page shows an approximate before/after first.
-- **VLM explanations** (optional): asks a chosen VLM to rank the photos
-  in a group from best to worst with one-sentence reasons; the UI
-  overlays per-photo rank badges and inline reasons. Independent of
-  the pipeline's verdict — useful for spotting disagreements.
+- **Review page**: a full-page, keyboard-first review of a run. A group
+  overview (filter: needs review / unreviewed / 2+ photos; order: shoot
+  order or needs-review first) flags close calls, kept photos with closed
+  eyes and groups where the AI disagrees. In a group, `P` / `X` keep or
+  drop, `Enter` confirms the group and opens the next unreviewed one,
+  `C` compares 2–4 photos side by side with synced zoom, and
+  `Ctrl+Z` undoes. Press `?` for every shortcut.
+- **Decisions that stick**: your keep/drop decisions are stored by the
+  server, keyed by file content, so they survive re-scans with other
+  parameters, server restarts and browser switches. Each run shows how
+  often the algorithm agreed with you, and *Learn from my decisions* fits
+  the score weights to your choices; scans use them when *Use my learned
+  weights* is on.
+- **VLM ranking** (optional): sends a group's photos (burst rejects
+  included, up to 8, at 1024–1280 px) to a chosen VLM, which ranks them
+  with one-sentence reasons and says which it would keep. The UI shows
+  the ranks on the photos, and *Adopt AI pick* turns the model's choice
+  into decisions in one step.
 
 ## Status of scoring components
 
@@ -60,7 +79,7 @@ except the explicit VLM calls you trigger with your own key.
 | Stage B composition clustering (CLIP cosine) | Real |
 | Face detection (YuNet, opencv_zoo) | Real (bbox + 5 keypoints; smile is a keypoint heuristic) |
 | Eye open / closed | Learned (OCEC classifier on keypoint-aligned eye crops); Laplacian heuristic fallback |
-| Aesthetic score | Learned (LAION aesthetic linear head on the CLIP embedding, weights built in); heuristic fallback without CLIP |
+| Aesthetic score | Learned (LAION aesthetic linear head on a three-crop, full-frame CLIP embedding, weights built in); heuristic fallback without CLIP |
 | Composition score | Heuristic (Laplacian saliency + rule-of-thirds + size + edge clipping). |
 | VLM explain | Real (OpenAI-compatible + Anthropic Messages API) |
 

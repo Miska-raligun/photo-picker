@@ -3,7 +3,10 @@ mod exif;
 mod raw_preview;
 mod scanner;
 
-pub use decoder::{decode_thumbnail, decode_thumbnail_for, encode_jpeg, ThumbnailSpec};
+pub use decoder::{
+    decode_for_analysis, decode_thumbnail, decode_thumbnail_for, encode_jpeg, ThumbnailSpec,
+    DETAIL_LONG_EDGE,
+};
 pub use exif::ExifInfo;
 pub use scanner::{
     classify_extension, scan_files, scan_files_with_skips, FsScanner, PhotoSource, Scanner,

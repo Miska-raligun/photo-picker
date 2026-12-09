@@ -15,6 +15,7 @@ import {
   Images,
   Layers,
   LayoutGrid,
+  ListChecks,
   Copy,
   Loader2,
   Upload,
@@ -41,9 +42,12 @@ import { ApplyBar } from "./ApplyBar";
 import { ExportDialog } from "./ExportDialog";
 import { Thumb } from "./Thumb";
 import { api } from "@/lib/api";
+import { useRunDecisions } from "@/lib/decisionsStore";
 import { useM } from "@/lib/i18n";
+import { groupSize, isReviewed } from "@/lib/selection";
 import type {
   ApplyResult,
+  Decisions,
   DuplicateReport,
   PhotoTag,
   RunDiff,
@@ -52,6 +56,7 @@ import type {
   SkippedPhoto,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { EvalPanel, LearningPanel } from "./review/EvalPanel";
 
 interface Props {
   open: boolean;
@@ -60,11 +65,11 @@ interface Props {
   /// Other completed runs, offered as comparison targets ("did my parameter
   /// tweak keep different photos?").
   otherRuns: RunRecord[];
-  overrides: Set<string>;
   /// User flags/notes for this run — forwarded to the export dialog for
   /// optional XMP sidecars.
   tags: Map<string, PhotoTag>;
-  onOpenGroup: (pickIndex: number) => void;
+  /// Open the review page at a group (array index), or at the overview.
+  onOpenReview: (pickIndex: number | null) => void;
   onApplyDone: (result: ApplyResult) => void;
 }
 
@@ -73,16 +78,18 @@ export function RunDetailDialog({
   onOpenChange,
   run,
   otherRuns,
-  overrides,
   tags,
-  onOpenGroup,
+  onOpenReview,
   onApplyDone,
 }: Props) {
   const m = useM();
   const [exportOpen, setExportOpen] = useState(false);
+  const { decisions } = useRunDecisions(run?.id ?? null, run?.composition_picks);
   if (!run) return null;
   const report = run.report;
   const picks = run.composition_picks ?? [];
+  const contested = picks.filter((p) => groupSize(p) >= 2);
+  const reviewedCount = contested.filter((p) => isReviewed(p, decisions)).length;
   const isRunning = run.status.state === "running";
   const isFailed = run.status.state === "failed";
   const isCompleted = run.status.state === "completed";
@@ -165,11 +172,29 @@ export function RunDetailDialog({
           {picks.length > 0 && (
             <>
               <Separator />
+              <div className="flex items-center gap-3 flex-wrap">
+                <Button onClick={() => onOpenReview(null)} title={m.review.openHint}>
+                  <ListChecks className="h-4 w-4" />
+                  {m.review.open}
+                </Button>
+                {contested.length > 0 && (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <div className="h-1.5 w-28 rounded-full bg-muted overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--success)]"
+                        style={{ width: `${(reviewedCount / contested.length) * 100}%` }}
+                      />
+                    </div>
+                    <span className="tabular-nums">{m.review.progress(reviewedCount, contested.length)}</span>
+                  </div>
+                )}
+                <span className="text-xs text-muted-foreground hidden sm:inline">{m.review.openHint}</span>
+              </div>
               <VirtualGroupStrip
                 runId={run.id}
                 picks={picks}
-                overrides={overrides}
-                onOpenGroup={onOpenGroup}
+                decisions={decisions}
+                onOpenGroup={(idx) => onOpenReview(idx)}
               />
             </>
           )}
@@ -213,11 +238,15 @@ export function RunDetailDialog({
             <ApplyBar
               runId={run.id}
               picks={picks}
-              overrides={overrides}
+              decisions={decisions}
               sourceRoot={run.root}
               onDone={onApplyDone}
             />
           )}
+
+          {isCompleted && picks.length > 0 && <EvalPanel runId={run.id} decisions={decisions} />}
+
+          {isCompleted && picks.length > 0 && <LearningPanel />}
 
           {isCompleted && <DuplicatesPanel runId={run.id} />}
 
@@ -285,7 +314,7 @@ export function RunDetailDialog({
         onOpenChange={setExportOpen}
         runId={run.id}
         picks={picks}
-        overrides={overrides}
+        decisions={decisions}
         tags={tags}
       />
     </Dialog>
@@ -299,12 +328,12 @@ export function RunDetailDialog({
 function VirtualGroupStrip({
   runId,
   picks,
-  overrides,
+  decisions,
   onOpenGroup,
 }: {
   runId: string;
   picks: RunRecord["composition_picks"] extends infer T ? (T extends undefined ? never : T) : never;
-  overrides: Set<string>;
+  decisions: Decisions;
   onOpenGroup: (pickIndex: number) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -343,8 +372,8 @@ function VirtualGroupStrip({
               <GroupCard
                 runId={runId}
                 pick={p}
-                overrides={overrides}
-                onClick={() => onOpenGroup(p.index)}
+                decisions={decisions}
+                onClick={() => onOpenGroup(vi.index)}
               />
             </div>
           );

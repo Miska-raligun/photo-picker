@@ -170,7 +170,19 @@ fn write_composition_section(
         let display_rank = rank + 1;
         write_photo_card_final(html, photos, thumbs, pid, *fs, display_rank, is_kept);
     }
-    html.push_str("</div></section>\n");
+    html.push_str("</div>\n");
+    let burst_rejected: Vec<_> = cp.burst_rejected().collect();
+    if !burst_rejected.is_empty() {
+        html.push_str(&format!(
+            "<h4>{} burst frame(s) that lost to a sibling (Stage A)</h4>\n<div class=\"grid\">\n",
+            burst_rejected.len()
+        ));
+        for (i, (pid, fs)) in burst_rejected.into_iter().enumerate() {
+            write_photo_card_final(html, photos, thumbs, pid, *fs, i + 1, false);
+        }
+        html.push_str("</div>\n");
+    }
+    html.push_str("</section>\n");
 }
 
 fn write_stage_a_section(

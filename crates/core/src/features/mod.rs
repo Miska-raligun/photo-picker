@@ -22,6 +22,11 @@ pub struct PhotoFeatures {
     pub wb:            Option<f32>,
     pub sharpness_raw: Option<f32>,
     pub noise:         Option<f32>,
+    /// Per-cell sharpness (`GRID × GRID`, row-major) behind `sharpness_raw`;
+    /// lets group ranking compare frames where the group is in focus.
+    /// Skipped from the JSON report like the CLIP embedding.
+    #[serde(skip)]
+    pub sharp_cells:   Option<Vec<f32>>,
 
     /// L2-normalized CLIP embedding (M3+). Skipped from serialization — 512
     /// f32 per photo would bloat the JSON report by ~2KB/photo without value
@@ -48,6 +53,7 @@ impl PhotoFeatures {
             wb: None,
             sharpness_raw: None,
             noise: None,
+            sharp_cells: None,
             clip_embed: None,
             aesthetic: None,
             composition: None,
@@ -68,4 +74,16 @@ impl PhotoFeatures {
 
 pub trait FeatureExtractor: Send + Sync {
     fn extract(&self, photo: &PhotoRef, thumb: &DynamicImage) -> Result<PhotoFeatures>;
+
+    /// Like [`Self::extract`] with a larger detail image of the same frame
+    /// (see [`crate::ingest::decode_for_analysis`]) for the resolution-
+    /// sensitive signals. Extractors that don't use it ignore it.
+    fn extract_detailed(
+        &self,
+        photo: &PhotoRef,
+        thumb: &DynamicImage,
+        _detail: Option<&DynamicImage>,
+    ) -> Result<PhotoFeatures> {
+        self.extract(photo, thumb)
+    }
 }

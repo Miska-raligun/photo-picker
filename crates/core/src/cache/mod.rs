@@ -24,7 +24,9 @@ use std::path::Path;
 ///   features) differ for rotated shots, so old rows must be re-extracted
 /// - v5: noise-robust sharpness and graded exposure clipping change the
 ///   cached `sharpness_raw` / `exposure` values
-pub const FEATURE_SCHEMA_VERSION: i64 = 5;
+/// - v6: sharpness measured per grid cell on a 2560 px detail image
+///   (`sharp_cells`), face sharpness / eye state from detail crops
+pub const FEATURE_SCHEMA_VERSION: i64 = 6;
 
 pub struct CacheStore {
     conn: Connection,
@@ -64,7 +66,8 @@ impl CacheStore {
                 composition     REAL,
                 clip_embed      BLOB,
                 face_info_json  TEXT,
-                created_at      INTEGER NOT NULL
+                created_at      INTEGER NOT NULL,
+                sharp_cells     BLOB
             );
 
             -- Used by `trim_to(max)` to find the LRU set without sorting
@@ -78,6 +81,17 @@ impl CacheStore {
             );",
         )
         .map_err(|e| Error::Config(format!("cache schema: {e}")))?;
+        // Caches created before v6 lack the column; CREATE TABLE IF NOT
+        // EXISTS doesn't add it, so add it here (their rows are stale anyway
+        // and get rewritten on the next scan).
+        let has_cells: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('features') WHERE name = 'sharp_cells'")
+            .and_then(|mut st| st.exists([]))
+            .map_err(|e| Error::Config(format!("cache schema probe: {e}")))?;
+        if !has_cells {
+            conn.execute_batch("ALTER TABLE features ADD COLUMN sharp_cells BLOB;")
+                .map_err(|e| Error::Config(format!("cache schema migrate: {e}")))?;
+        }
         Ok(())
     }
 
@@ -117,7 +131,7 @@ impl CacheStore {
             .conn
             .prepare_cached(
                 "SELECT phash, dhash, exposure, wb, sharpness_raw, noise,
-                        aesthetic, composition, clip_embed, face_info_json
+                        aesthetic, composition, clip_embed, face_info_json, sharp_cells
                  FROM features
                  WHERE sha256_short = ?1 AND schema_version = ?2",
             )
@@ -136,12 +150,13 @@ impl CacheStore {
                     r.get::<_, Option<f64>>(7)?.map(|v| v as f32),
                     r.get::<_, Option<Vec<u8>>>(8)?,
                     r.get::<_, Option<String>>(9)?,
+                    r.get::<_, Option<Vec<u8>>>(10)?,
                 ))
             })
             .optional()
             .map_err(|e| Error::Config(format!("cache get row: {e}")))?;
 
-        let Some((phash, dhash, exposure, wb, sharpness_raw, noise, aesthetic, composition, clip_bytes, face_json)) = row
+        let Some((phash, dhash, exposure, wb, sharpness_raw, noise, aesthetic, composition, clip_bytes, face_json, cell_bytes)) = row
         else {
             return Ok(None);
         };
@@ -171,6 +186,7 @@ impl CacheStore {
             wb,
             sharpness_raw,
             noise,
+            sharp_cells: cell_bytes.map(|b| bytes_to_f32_vec(&b)),
             aesthetic,
             composition,
             face,
@@ -181,6 +197,7 @@ impl CacheStore {
     pub fn put(&self, sha256_short: &[u8; 16], features: &PhotoFeatures) -> Result<()> {
         let key = hex::encode(sha256_short);
         let clip_bytes: Option<Vec<u8>> = features.clip_embed.as_ref().map(|v| f32_vec_to_bytes(v));
+        let cell_bytes: Option<Vec<u8>> = features.sharp_cells.as_ref().map(|v| f32_vec_to_bytes(v));
         // On the (practically impossible) chance FaceInfo fails to serialize,
         // store NULL rather than "" — an empty string is exactly the corrupt
         // blob the read path would then reject as a miss on every lookup.
@@ -203,8 +220,9 @@ impl CacheStore {
                 "INSERT INTO features (
                     sha256_short, schema_version, phash, dhash,
                     exposure, wb, sharpness_raw, noise,
-                    aesthetic, composition, clip_embed, face_info_json, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    aesthetic, composition, clip_embed, face_info_json, created_at,
+                    sharp_cells
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(sha256_short) DO UPDATE SET
                     schema_version = excluded.schema_version,
                     phash = excluded.phash,
@@ -217,7 +235,8 @@ impl CacheStore {
                     composition = excluded.composition,
                     clip_embed = excluded.clip_embed,
                     face_info_json = excluded.face_info_json,
-                    created_at = excluded.created_at",
+                    created_at = excluded.created_at,
+                    sharp_cells = excluded.sharp_cells",
                 params![
                     key,
                     FEATURE_SCHEMA_VERSION,
@@ -232,6 +251,7 @@ impl CacheStore {
                     clip_bytes,
                     face_json,
                     now_ms,
+                    cell_bytes,
                 ],
             )
             .map_err(|e| Error::Config(format!("cache put: {e}")))?;
@@ -293,6 +313,7 @@ mod tests {
             wb: Some(0.9),
             sharpness_raw: Some(123.4),
             noise: Some(0.8),
+            sharp_cells: Some(vec![1.0, 2.5, 4.0]),
             aesthetic: Some(0.5),
             composition: Some(0.6),
             face: None,
@@ -308,6 +329,7 @@ mod tests {
         assert_eq!(got.exposure, feat.exposure);
         assert_eq!(got.clip_embed.as_ref().unwrap().len(), 3);
         assert!((got.clip_embed.as_ref().unwrap()[1] - 0.2).abs() < 1e-6);
+        assert_eq!(got.sharp_cells.as_deref(), Some(&[1.0_f32, 2.5, 4.0][..]));
     }
 
     #[test]

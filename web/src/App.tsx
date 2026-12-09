@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Aperture, Images, Palette, Settings as SettingsIcon } from "lucide-react";
+import { Aperture, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
 import { ScanForm } from "./components/ScanForm";
 import { StyleStudio } from "./components/StyleStudio";
 import { RunCard } from "./components/RunCard";
 import { RunDetailDialog } from "./components/RunDetailDialog";
-import { GroupDetailDialog } from "./components/GroupDetailDialog";
+import { ReviewView } from "./components/review/ReviewView";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { LanguageToggle } from "./components/LanguageToggle";
 import { ThemeToggle } from "./components/ThemeToggle";
@@ -15,11 +15,7 @@ import { Toaster } from "./components/ui/sonner";
 import { api } from "./lib/api";
 import type { ProgressEvent, RunProgress, RunRecord, VlmSettings } from "./lib/types";
 import { I18nContext, LANG_STORAGE_KEY, messages, useM, type Lang } from "./lib/i18n";
-import {
-  loadOverrides,
-  removeOverrides,
-  saveOverrides,
-} from "./lib/overridesStore";
+import { decisionStore } from "./lib/decisionsStore";
 import { fireScanCompleteNotification } from "./lib/notifyStore";
 import { syncTokenCookie } from "./lib/tokenStore";
 import { ShortcutsDialog, useShortcutsHotkey } from "./components/ShortcutsDialog";
@@ -65,13 +61,30 @@ export default function App() {
 
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [progress, setProgress] = useState<Map<string, RunProgress>>(new Map());
-  const [overrides, setOverrides] = useState<Map<string, Set<string>>>(new Map());
-  // User flags/notes per photo, keyed by run — same lazy-hydrate +
-  // debounced-persist lifecycle as `overrides`.
+  // User flags/notes per photo, keyed by run — lazily hydrated from
+  // localStorage, persisted with a debounce.
   const [tags, setTags] = useState<Map<string, Map<string, PhotoTag>>>(new Map());
   const [detailRunId, setDetailRunId] = useState<string | null>(null);
-  const [groupRun, setGroupRun] = useState<string | null>(null);
-  const [groupIdx, setGroupIdx] = useState<number | null>(null);
+  // The review page, addressable as #/review/<run>[/<group>] so a reload or
+  // a shared link lands on the same group, and Back leaves the page.
+  const [review, setReview] = useState<ReviewRoute | null>(parseReviewHash);
+  useEffect(() => {
+    const sync = () => setReview(parseReviewHash());
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange", sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("hashchange", sync);
+    };
+  }, []);
+  const routeReview = useCallback((next: ReviewRoute | null, push = false) => {
+    const url = next
+      ? `#/review/${next.runId}${next.group !== null ? `/${next.group}` : ""}`
+      : window.location.pathname + window.location.search;
+    if (push) window.history.pushState(null, "", url);
+    else window.history.replaceState(null, "", url);
+    setReview(next);
+  }, []);
   // Per-run EventSource — lets us close all live SSE streams on unmount or
   // when the run finishes. Replaces the previous 600ms polling loop.
   const sseRef = useRef<Map<string, EventSource>>(new Map());
@@ -270,25 +283,6 @@ export default function App() {
     subscribeProgress(runId);
   }
 
-  function getOverrides(runId: string): Set<string> {
-    // Lazy hydrate: in-memory copy wins (user actively toggling here),
-    // otherwise read from localStorage so the UI shows the saved set the
-    // moment the user opens a previously-visited run.
-    const inMem = overrides.get(runId);
-    if (inMem) return inMem;
-    const persisted = loadOverrides(runId);
-    if (persisted.size > 0) {
-      // Cache locally so the next render finds it without re-reading.
-      setOverrides((prev) => {
-        if (prev.has(runId)) return prev;
-        const next = new Map(prev);
-        next.set(runId, persisted);
-        return next;
-      });
-    }
-    return persisted;
-  }
-
   function getTags(runId: string): Map<string, PhotoTag> {
     const inMem = tags.get(runId);
     if (inMem) return inMem;
@@ -316,33 +310,18 @@ export default function App() {
     });
   }
 
-  function toggleOverride(runId: string, photoId: string) {
-    setOverrides((prev) => {
-      const next = new Map(prev);
-      // Lazily hydrate the run's overrides from localStorage on first
-      // touch — App state Map only carries what the user has actively
-      // looked at this session, so a flip on a freshly-loaded persisted
-      // run shouldn't clobber the saved set.
-      const set = new Set(next.get(runId) ?? loadOverrides(runId));
-      if (set.has(photoId)) set.delete(photoId);
-      else set.add(photoId);
-      next.set(runId, set);
-      saveOverrides(runId, set);
-      return next;
-    });
+  const detailRun = detailRunId ? runs.find((r) => r.id === detailRunId) ?? null : null;
+  const reviewRun = review ? runs.find((r) => r.id === review.runId) ?? null : null;
+
+  function openReview(runId: string, group: number | null) {
+    setDetailRunId(null);
+    routeReview({ runId, group }, true);
   }
 
-  const detailRun = detailRunId ? runs.find((r) => r.id === detailRunId) ?? null : null;
-  const groupRunRecord = groupRun ? runs.find((r) => r.id === groupRun) : null;
-  const groupCount = groupRunRecord?.composition_picks?.length ?? 0;
-
-  // Step through composition groups without closing the dialog. groupIdx is the
-  // pick's array position (== CompositionPickView.index), so clamp to the list.
-  function navigateGroup(delta: number) {
-    setGroupIdx((cur) => {
-      if (cur === null || groupCount === 0) return cur;
-      return Math.min(groupCount - 1, Math.max(0, cur + delta));
-    });
+  function exitReview() {
+    const runId = review?.runId ?? null;
+    routeReview(null);
+    if (runId) setDetailRunId(runId);
   }
 
   const hasRuns = runs.length > 0;
@@ -467,36 +446,17 @@ export default function App() {
             otherRuns={runs.filter(
               (r) => r.id !== detailRunId && r.status.state === "completed"
             )}
-            overrides={detailRunId ? getOverrides(detailRunId) : new Set()}
             tags={detailRunId ? getTags(detailRunId) : new Map()}
-            onOpenGroup={(idx) => {
-              setGroupRun(detailRunId);
-              setGroupIdx(idx);
-            }}
+            onOpenReview={(idx) => detailRunId && openReview(detailRunId, idx)}
             onApplyDone={(result) => {
               if (!detailRunId) return;
               // After a successful apply, only the photo ids that were
-              // actually deleted lose their overrides — files that the
+              // actually deleted lose their decisions and tags — files the
               // apply skipped (failed safety check, missing on disk, etc.)
-              // keep theirs so the user can adjust and retry without
-              // re-deriving their verdict.
+              // keep theirs so the user can adjust and retry.
               const deletedIds = result.deleted_ids;
               if (deletedIds.length > 0) {
-                setOverrides((prev) => {
-                  const cur = prev.get(detailRunId);
-                  if (!cur || cur.size === 0) return prev;
-                  let touched = false;
-                  const nextSet = new Set(cur);
-                  for (const id of deletedIds) {
-                    if (nextSet.delete(id)) touched = true;
-                  }
-                  if (!touched) return prev;
-                  const next = new Map(prev);
-                  if (nextSet.size === 0) next.delete(detailRunId);
-                  else next.set(detailRunId, nextSet);
-                  return next;
-                });
-                removeOverrides(detailRunId, deletedIds);
+                decisionStore.forget(detailRunId, deletedIds);
                 // Tags on deleted photos are equally stale — same selective
                 // cleanup, keeping tags on failed/skipped files.
                 setTags((prev) => {
@@ -519,30 +479,33 @@ export default function App() {
           />
         </ErrorBoundary>
 
-        <ErrorBoundary resetKey={`${groupRun ?? "none"}:${groupIdx ?? "none"}`}>
-          <GroupDetailDialog
-            open={groupRun !== null && groupIdx !== null}
-            onOpenChange={(v) => {
-              if (!v) {
-                setGroupRun(null);
-                setGroupIdx(null);
-              }
-            }}
-            runId={groupRun}
-            pickIndex={groupIdx}
-            groupCount={groupCount}
-            onNavigate={navigateGroup}
-            overrides={groupRun ? getOverrides(groupRun) : new Set()}
-            tags={groupRun ? getTags(groupRun) : new Map()}
-            onSetTag={(photoId, tag) => groupRun && setPhotoTag(groupRun, photoId, tag)}
-            inPlace={groupRunRecord?.in_place ?? false}
-            vlmSettings={vlmSettings}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onToggleOverride={(photoId) =>
-              groupRun && toggleOverride(groupRun, photoId)
-            }
-          />
-        </ErrorBoundary>
+        {review && (
+          <ErrorBoundary resetKey={`${review.runId}:${review.group ?? "overview"}`}>
+            {reviewRun?.composition_picks?.length ? (
+              <ReviewView
+                run={reviewRun}
+                group={review.group}
+                onRoute={(group) => routeReview({ runId: review.runId, group })}
+                onExit={exitReview}
+                tags={getTags(review.runId)}
+                onSetTag={(photoId, tag) => setPhotoTag(review.runId, photoId, tag)}
+                vlmSettings={vlmSettings}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
+              />
+            ) : (
+              <div className="fixed inset-0 z-40 bg-background grid place-items-center text-sm text-muted-foreground">
+                {runs.length === 0 || reviewRun ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : (
+                  <button type="button" className="underline" onClick={exitReview}>
+                    {m.detail.groupUnavailable}
+                  </button>
+                )}
+              </div>
+            )}
+          </ErrorBoundary>
+        )}
 
         <SettingsDialog
           open={settingsOpen}
@@ -557,6 +520,18 @@ export default function App() {
       </div>
     </I18nContext.Provider>
   );
+}
+
+interface ReviewRoute {
+  runId: string;
+  /// Composition group (array index); null = the group overview.
+  group: number | null;
+}
+
+function parseReviewHash(): ReviewRoute | null {
+  const m = /^#\/review\/([^/]+)(?:\/(\d+))?$/.exec(window.location.hash);
+  if (!m) return null;
+  return { runId: decodeURIComponent(m[1]), group: m[2] !== undefined ? Number(m[2]) : null };
 }
 
 type AppMode = "scan" | "style";

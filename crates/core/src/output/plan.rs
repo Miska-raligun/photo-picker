@@ -45,6 +45,18 @@ pub fn plan_output(
                 }
             }
         }
+        // Bursts that couldn't be scored aren't in any composition group;
+        // "couldn't score it" is no reason to reject, so keep them whole.
+        for sg in stage_a_picks.iter().filter(|sg| sg.kept.is_empty() && sg.rejected.is_empty()) {
+            let short = &sg.group.id.0.simple().to_string()[..8];
+            let dir = PathBuf::from("picked").join(format!("group_{short}"));
+            for pid in &sg.group.photo_ids {
+                if let Some(name) = photos.get(pid).and_then(|p| p.path.file_name()) {
+                    picked.push((*pid, dir.join(name)));
+                    picked_set.insert(*pid);
+                }
+            }
+        }
     } else {
         for sg in stage_a_picks {
             let short = &sg.group.id.0.simple().to_string()[..8];

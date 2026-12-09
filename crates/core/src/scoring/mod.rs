@@ -10,6 +10,7 @@ pub mod aesthetic;
 mod aesthetic_laion_weights;
 pub mod composition;
 pub mod eye_state;
+pub mod learn;
 pub mod exposure;
 pub mod face;
 #[cfg(feature = "onnx")]
@@ -27,10 +28,10 @@ pub use composition::{CompositionScorer, HeuristicCompositionScorer, NeutralComp
 pub use face::{FaceBox, FaceDetector, FaceInfo, NoFaceDetectorStub};
 #[cfg(feature = "onnx")]
 pub use face_yunet::YunetFaceDetector;
-pub use scene::{classify_scene, FinalWeights, Scene};
+pub use scene::{classify_scene, FinalWeights, Scene, SceneWeights, ScoreProfile, ScoringWeights};
 
 use crate::features::PhotoFeatures;
-use crate::group::{CompositionGroup, Group};
+use crate::group::{CompositionGroup, Group, GroupId};
 use crate::ingest::{PhotoId, PhotoRef};
 use image::DynamicImage;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,24 @@ pub struct FinalScore {
     pub face_bonus: f32,
     /// Final weighted score in `[0, 1]`.
     pub value: f32,
+    /// The weights that produced `value` (graded by face area, so they can
+    /// sit between two scenes' table entries). `None` in scores read back
+    /// from reports written before it was recorded.
+    #[serde(default)]
+    pub weights: Option<FinalWeights>,
+    /// Which contest the score was computed for. Burst scores compare the
+    /// frames of one burst; composition scores the burst survivors of one
+    /// composition group. They are normalized against different peers and
+    /// aren't directly comparable.
+    #[serde(default)]
+    pub profile: ScoreProfile,
+    /// Faces detected, and how many of them have confidently closed eyes
+    /// (below [`EYE_CLOSED_CONFIDENCE`]) — lets the review UI flag blinks
+    /// without the full face data.
+    #[serde(default)]
+    pub faces: u8,
+    #[serde(default)]
+    pub closed_eyes: u8,
 }
 
 /// Plan B.7 face bonus. Per-face quality is a weighted average over the signals
@@ -110,7 +129,7 @@ pub fn face_bonus_score(face: &FaceInfo) -> f32 {
 /// but genuinely open eye can land in the ambiguous 0.3–0.5 band, and treating
 /// that as "closed" would hard-cut the whole bonus via coverage. Only a
 /// clearly-low estimate triggers the penalty.
-const EYE_CLOSED_CONFIDENCE: f32 = 0.3;
+pub const EYE_CLOSED_CONFIDENCE: f32 = 0.3;
 
 /// Like [`face_bonus_score`] but with per-face local sharpness supplied
 /// externally (already normalized to `[0,1]`), so a caller with group context
@@ -153,6 +172,9 @@ fn face_bonus_score_with_sharp(face: &FaceInfo, norm_sharp: &[Option<f32>]) -> f
     (total / n as f32 * coverage).clamp(0.0, 1.0)
 }
 
+/// Score one photo on its own with the built-in composition weights. Group
+/// selection goes through [`score_group_final`] instead, which normalizes the
+/// relative signals against the group.
 pub fn compute_final_score(
     tech: f32,
     aesthetic: f32,
@@ -160,48 +182,87 @@ pub fn compute_final_score(
     face: &FaceInfo,
 ) -> FinalScore {
     let fb = face_bonus_score(face);
-    final_score_from_parts(tech, aesthetic, composition, face, fb)
+    final_score_from_parts(
+        tech,
+        (aesthetic, aesthetic),
+        (composition, composition),
+        face,
+        fb,
+        &SceneWeights::default_composition(),
+        ScoreProfile::Composition,
+    )
 }
 
-/// Blend the four scene-weighted components into a `FinalScore`. Separated from
-/// [`compute_final_score`] so callers that compute `face_bonus` with group
-/// context (see [`score_group_final`]) can reuse the weighting.
+/// Blend the four scene-weighted components into a `FinalScore`. `aesthetic`
+/// and `composition` are `(reported, effective)` pairs: the report keeps the
+/// model's own value, the blend uses the de-noised one (see
+/// [`denoise_within_bursts`]).
 fn final_score_from_parts(
     tech: f32,
-    aesthetic: f32,
-    composition: f32,
+    aesthetic: (f32, f32),
+    composition: (f32, f32),
     face: &FaceInfo,
     face_bonus: f32,
+    weights: &SceneWeights,
+    profile: ScoreProfile,
 ) -> FinalScore {
     let scene = classify_scene(face);
     // `for_face` matches `for_scene(classify_scene)` outside the 2–5 % soft
     // band, so the canonical `scene` label stays meaningful for the report.
-    let w = FinalWeights::for_face(face);
+    let w = weights.for_face(face);
     let value = (w.tech * tech
-        + w.aesthetic * aesthetic
-        + w.composition * composition
+        + w.aesthetic * aesthetic.1
+        + w.composition * composition.1
         + w.face_bonus * face_bonus)
         .clamp(0.0, 1.0);
     FinalScore {
         scene,
         tech,
-        aesthetic,
-        composition,
+        aesthetic: aesthetic.0,
+        composition: composition.0,
         face_bonus,
         value,
+        weights: Some(w),
+        profile,
+        faces: face.count().min(u8::MAX as usize) as u8,
+        closed_eyes: face
+            .faces
+            .iter()
+            .filter(|f| f.eye_open_prob.is_some_and(|p| p < EYE_CLOSED_CONFIDENCE))
+            .count()
+            .min(u8::MAX as usize) as u8,
     }
 }
 
 pub fn compute_raw_scores(thumb: &DynamicImage, photo: &PhotoRef) -> RawTechScores {
-    // Convert to luma once and share across the three luma-based scorers
-    // (exposure, sharpness, noise) instead of each re-deriving it.
+    compute_raw_scores_detailed(thumb, None, photo).0
+}
+
+/// [`compute_raw_scores`] plus the per-cell sharpness grid. Sharpness is
+/// measured on `detail` when given — missed focus and slight motion blur, what
+/// separates burst frames, don't survive downscaling to thumbnail size.
+/// Exposure, white balance and noise stay on the thumbnail they were
+/// calibrated on.
+pub fn compute_raw_scores_detailed(
+    thumb: &DynamicImage,
+    detail: Option<&DynamicImage>,
+    photo: &PhotoRef,
+) -> (RawTechScores, Vec<f32>) {
+    // Convert to luma once and share across the luma-based scorers.
     let gray = thumb.to_luma8();
-    RawTechScores {
-        exposure: exposure::score(&gray, photo.exposure_bias_ev),
-        wb: wb::score(thumb),
-        sharpness_raw: sharpness::raw(&gray),
-        noise: noise::score(&gray, photo.iso),
-    }
+    let sharp = match detail {
+        Some(d) => sharpness::measure(&d.to_luma8()),
+        None => sharpness::measure(&gray),
+    };
+    (
+        RawTechScores {
+            exposure: exposure::score(&gray, photo.exposure_bias_ev),
+            wb: wb::score(thumb),
+            sharpness_raw: sharp.raw,
+            noise: noise::score(&gray, photo.iso),
+        },
+        sharp.cells,
+    )
 }
 
 /// Normalize raw sharpness within a group (z-score → sigmoid) and compute the
@@ -271,32 +332,167 @@ fn zsig(x: f32, mu: f32, sigma: f32) -> f32 {
     sigmoid((x - mu) / sigma)
 }
 
-/// Per-photo input to [`score_group_final`]: raw tech signals plus the absolute
-/// aesthetic/composition scores and the detected faces.
-pub type GroupMember = (PhotoId, RawTechScores, f32, f32, FaceInfo);
+/// Typical spread (unit scale) of the learned aesthetic score between frames
+/// of one burst whose real quality is the same: CLIP embeddings of two
+/// near-identical frames still differ, and the LAION head turns that into a
+/// few hundredths of score. Differences of that size are model noise, not
+/// taste.
+///
+/// Measured on 20 photos × 7 simulated burst frames (±1.2 % shift, ±1.5 %
+/// zoom, ±3 % brightness, JPEG re-encode): the int8 CLIP model's LAION score
+/// varies with a median SD of 0.156 raw points from a centre crop and 0.120
+/// from the three-crop full-frame average the pipeline uses — 0.020 on the
+/// unit scale. (fp32 CLIP: 0.103 / 0.085, for a 4× larger download.)
+pub const AESTHETIC_NOISE: f32 = 0.020;
+/// Same for the heuristic composition score, whose Laplacian "subject" moves
+/// with blur and noise between otherwise identical frames.
+pub const COMPOSITION_NOISE: f32 = 0.08;
+
+/// Shrink each burst's values toward the burst mean in proportion to how much
+/// of their spread the score's noise level explains (James–Stein style):
+/// `v' = m + max(0, 1 − noise²/var)·(v − m)`. Frames whose differences sit
+/// inside the noise become ties; a genuinely better frame keeps most of its
+/// lead. Values of photos alone in their burst pass through unchanged, and so
+/// do differences *between* bursts.
+fn denoise_within_bursts(values: &[f32], bursts: &[usize], noise: f32) -> Vec<f32> {
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, b) in bursts.iter().enumerate() {
+        groups.entry(*b).or_default().push(i);
+    }
+    let mut out = values.to_vec();
+    for idx in groups.values() {
+        if idx.len() < 2 {
+            continue;
+        }
+        let n = idx.len() as f32;
+        let m = idx.iter().map(|&i| values[i]).sum::<f32>() / n;
+        let var = idx.iter().map(|&i| (values[i] - m).powi(2)).sum::<f32>() / n;
+        let shrink = if var > 1e-12 { (1.0 - noise * noise / var).clamp(0.0, 1.0) } else { 0.0 };
+        for &i in idx {
+            out[i] = m + shrink * (values[i] - m);
+        }
+    }
+    out
+}
+
+/// Per-photo input to [`score_group_final`].
+#[derive(Debug, Clone)]
+pub struct GroupMember {
+    pub id: PhotoId,
+    /// Raw technical signals (sharpness not yet normalized).
+    pub raw: RawTechScores,
+    /// Absolute aesthetic score in `[0, 1]`.
+    pub aesthetic: f32,
+    /// Absolute composition score in `[0, 1]`.
+    pub composition: f32,
+    pub face: FaceInfo,
+    /// Which burst the photo came from. Aesthetic / composition differences
+    /// are de-noised among members that share a burst key.
+    pub burst: usize,
+    /// Per-cell sharpness grid (see [`sharpness::measure`]), when cached.
+    pub sharp_cells: Option<Vec<f32>>,
+}
+
+/// Grid cells that define "where the shot is focused" for a burst.
+const CONSENSUS_CELLS: usize = 4;
+
+/// Burst-stage sharpness: frames of one burst share their framing, so their
+/// sharpness grids line up. The cells where the burst as a whole is sharpest
+/// mark where the shot is focused; each frame is scored by how sharp it is
+/// *on those cells* relative to its burst mates (the median of its per-cell
+/// ratios to the burst's per-cell median, so one busy-background cell can't
+/// carry it), blended in log space with a smaller share of its own best-cell
+/// value. A frame whose focus slipped onto foliage behind the subject no
+/// longer outranks the frames that nailed the subject.
+///
+/// Returns values in `sharpness_raw` units (so the relative sigma floor still
+/// applies), or `None` — use the plain raw values — unless every member has
+/// a grid of the same size.
+fn consensus_sharpness(members: &[GroupMember]) -> Option<Vec<f32>> {
+    if members.len() < 2 {
+        return None;
+    }
+    let grids: Vec<&[f32]> = members.iter().map(|m| m.sharp_cells.as_deref()).collect::<Option<_>>()?;
+    let len = grids[0].len();
+    if len == 0 || grids.iter().any(|g| g.len() != len) {
+        return None;
+    }
+    let raw_med = median(members.iter().map(|m| m.raw.sharpness_raw).collect());
+    if raw_med.is_nan() || raw_med <= 0.0 {
+        return None;
+    }
+    // Vote with each frame's grid scaled to its own maximum, so one very
+    // sharp (or very noisy) frame can't pick the cells alone.
+    let mut votes = vec![0.0f32; len];
+    for g in &grids {
+        let max = g.iter().copied().fold(0.0f32, f32::max);
+        if max > 0.0 {
+            for (v, x) in votes.iter_mut().zip(g.iter()) {
+                *v += x / max;
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| votes[b].total_cmp(&votes[a]));
+    let focus = &order[..CONSENSUS_CELLS.min(len)];
+    let eps = 0.01 * raw_med;
+    let cell_med: Vec<f32> =
+        focus.iter().map(|&k| median(grids.iter().map(|g| g[k]).collect())).collect();
+    Some(
+        members
+            .iter()
+            .zip(&grids)
+            .map(|(m, g)| {
+                let ratio = median(
+                    focus.iter().zip(&cell_med).map(|(&k, &md)| (g[k] + eps) / (md + eps)).collect(),
+                );
+                (raw_med * ratio).powf(0.75) * (m.raw.sharpness_raw.max(0.0) + eps).powf(0.25)
+            })
+            .collect(),
+    )
+}
+
+/// Median of a non-empty list (mean of the middle pair for even lengths).
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
 
 /// Compute the scene-aware `FinalScore` for every photo in a group, normalizing
 /// the *relative* signals (global sharpness and per-face local sharpness) WITHIN
-/// the group. Used at both selection stages so the same blended score decides
-/// the burst keeper (K1) and the composition keeper (K2); the only difference is
-/// the group the relative signals are normalized against (burst vs composition).
+/// the group and de-noising aesthetic / composition within each burst. Used at
+/// both selection stages; the profile picks the weight set (burst frames vs
+/// composition survivors), and the group the relative signals are normalized
+/// against differs (burst vs composition group).
 ///
 /// Also returns each photo's `TechScore` so K1 can keep storing it for reports
 /// without recomputing.
 pub fn score_group_final(
     members: &[GroupMember],
-    weights: &TechWeights,
+    tech_weights: &TechWeights,
+    weights: &SceneWeights,
+    profile: ScoreProfile,
 ) -> HashMap<PhotoId, (TechScore, FinalScore)> {
     let n = members.len();
     if n == 0 {
         return HashMap::new();
     }
 
-    // Global sharpness: z-score → sigmoid within the group.
+    // Global sharpness: z-score → sigmoid within the group. Burst frames are
+    // compared on where the burst is focused (see `consensus_sharpness`);
+    // composition groups differ in framing, so their grids don't line up.
+    let sharp_raw: Vec<f32> = match profile {
+        ScoreProfile::Burst => consensus_sharpness(members),
+        ScoreProfile::Composition => None,
+    }
+    .unwrap_or_else(|| members.iter().map(|m| m.raw.sharpness_raw).collect());
     let n_f = n as f32;
-    let mu = members.iter().map(|(_, r, ..)| r.sharpness_raw).sum::<f32>() / n_f;
-    let var =
-        members.iter().map(|(_, r, ..)| (r.sharpness_raw - mu).powi(2)).sum::<f32>() / n_f;
+    let mu = sharp_raw.iter().sum::<f32>() / n_f;
+    let var = sharp_raw.iter().map(|x| (x - mu).powi(2)).sum::<f32>() / n_f;
     let sigma = norm_sigma(var.sqrt(), mu);
 
     // Per-face local sharpness: pool every face's raw Laplacian variance across
@@ -304,7 +500,7 @@ pub fn score_group_final(
     // per-photo normalization would just saturate the [0,1] clamp.
     let pool: Vec<f32> = members
         .iter()
-        .flat_map(|(_, _, _, _, face)| face.faces.iter().filter_map(|f| f.local_sharpness))
+        .flat_map(|m| m.face.faces.iter().filter_map(|f| f.local_sharpness))
         .collect();
     let face_norm = if pool.len() >= 2 {
         let m = pool.iter().sum::<f32>() / pool.len() as f32;
@@ -314,52 +510,74 @@ pub fn score_group_final(
         None
     };
 
+    let bursts: Vec<usize> = members.iter().map(|m| m.burst).collect();
+    let aes: Vec<f32> = members.iter().map(|m| m.aesthetic).collect();
+    let comp: Vec<f32> = members.iter().map(|m| m.composition).collect();
+    let aes_eff = denoise_within_bursts(&aes, &bursts, AESTHETIC_NOISE);
+    let comp_eff = denoise_within_bursts(&comp, &bursts, COMPOSITION_NOISE);
+
     members
         .iter()
-        .map(|(id, r, aesthetic, composition, face)| {
-            let sharpness = if n == 1 { 0.5 } else { zsig(r.sharpness_raw, mu, sigma) };
-            let tech = (weights.w_exposure * r.exposure
-                + weights.w_wb * r.wb
-                + weights.w_sharpness * sharpness
-                + weights.w_noise * r.noise)
+        .enumerate()
+        .map(|(i, m)| {
+            let r = &m.raw;
+            let sharpness = if n == 1 { 0.5 } else { zsig(sharp_raw[i], mu, sigma) };
+            let tech = (tech_weights.w_exposure * r.exposure
+                + tech_weights.w_wb * r.wb
+                + tech_weights.w_sharpness * sharpness
+                + tech_weights.w_noise * r.noise)
                 .clamp(0.0, 1.0);
             let ts = TechScore { exposure: r.exposure, wb: r.wb, sharpness, noise: r.noise, tech };
 
-            let norm_sharp: Vec<Option<f32>> = face
+            let norm_sharp: Vec<Option<f32>> = m
+                .face
                 .faces
                 .iter()
                 .map(|f| {
                     f.local_sharpness.map(|v| match face_norm {
-                        Some((m, s)) => zsig(v, m, s),
+                        Some((fm, fs)) => zsig(v, fm, fs),
                         None => 0.5,
                     })
                 })
                 .collect();
-            let fb = face_bonus_score_with_sharp(face, &norm_sharp);
-            let fs = final_score_from_parts(tech, *aesthetic, *composition, face, fb);
-            (*id, (ts, fs))
+            let fb = face_bonus_score_with_sharp(&m.face, &norm_sharp);
+            let fs = final_score_from_parts(
+                tech,
+                (m.aesthetic, aes_eff[i]),
+                (m.composition, comp_eff[i]),
+                &m.face,
+                fb,
+                weights,
+                profile,
+            );
+            (m.id, (ts, fs))
         })
         .collect()
 }
 
 /// Pull a group's [`GroupMember`]s out of the feature map (skipping photos whose
-/// technical scores never got computed).
+/// technical scores never got computed). `burst_of` maps a photo to its burst
+/// key; photos it doesn't cover are treated as alone in their burst.
 fn collect_members(
     photo_ids: &[PhotoId],
     features: &HashMap<PhotoId, PhotoFeatures>,
+    burst_of: impl Fn(&PhotoId, usize) -> usize,
 ) -> Vec<GroupMember> {
     photo_ids
         .iter()
-        .filter_map(|pid| {
+        .enumerate()
+        .filter_map(|(i, pid)| {
             let f = features.get(pid)?;
-            let r = f.raw_tech_scores()?;
-            Some((
-                *pid,
-                r,
-                f.aesthetic.unwrap_or(0.5),
-                f.composition.unwrap_or(0.5),
-                f.face.clone().unwrap_or_default(),
-            ))
+            let raw = f.raw_tech_scores()?;
+            Some(GroupMember {
+                id: *pid,
+                raw,
+                aesthetic: f.aesthetic.unwrap_or(0.5),
+                composition: f.composition.unwrap_or(0.5),
+                face: f.face.clone().unwrap_or_default(),
+                burst: burst_of(pid, i),
+                sharp_cells: f.sharp_cells.clone(),
+            })
         })
         .collect()
 }
@@ -368,11 +586,42 @@ fn collect_members(
 pub struct SelectedGroup {
     /// The original Stage A cluster with every photo it contained.
     pub group: Group,
-    /// Top-K1 photos sorted by tech score (descending). First entry becomes the
-    /// new representative.
+    /// Top-K1 photos sorted by burst-profile final score (descending). First
+    /// entry becomes the new representative.
     pub kept: Vec<(PhotoId, TechScore)>,
-    /// Remaining photos sorted by tech score (descending) — kept for the report.
+    /// Remaining photos sorted by burst-profile final score (descending).
     pub rejected: Vec<(PhotoId, TechScore)>,
+    /// The burst-profile final score of every scored frame — what decided
+    /// `kept` vs `rejected`.
+    pub finals: HashMap<PhotoId, FinalScore>,
+}
+
+impl SelectedGroup {
+    /// Every scored frame with its burst score, best first.
+    pub fn ranked_finals(&self) -> Vec<(PhotoId, FinalScore)> {
+        self.kept
+            .iter()
+            .chain(self.rejected.iter())
+            .filter_map(|(pid, _)| self.finals.get(pid).map(|fs| (*pid, *fs)))
+            .collect()
+    }
+}
+
+/// How one burst's frames were ranked against each other at Stage A.
+#[derive(Debug, Clone)]
+pub struct BurstRanking {
+    /// The Stage A group id.
+    pub burst_id: GroupId,
+    /// Every frame, best first, with its burst-profile score. The first
+    /// `kept` survived Stage A; the rest are burst rejects.
+    pub ranked: Vec<(PhotoId, FinalScore)>,
+    pub kept: usize,
+}
+
+impl BurstRanking {
+    pub fn rejected(&self) -> &[(PhotoId, FinalScore)] {
+        &self.ranked[self.kept.min(self.ranked.len())..]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -384,6 +633,26 @@ pub struct CompositionPick {
     /// Stage A kept photos that lost the composition contest to a better
     /// peer in the same Stage B group.
     pub rejected: Vec<(PhotoId, FinalScore)>,
+    /// The multi-frame bursts this group's photos came from. Their Stage A
+    /// rejects (frames that lost to a sibling of the same burst) belong to
+    /// this group for review and are dropped unless the user keeps them.
+    pub bursts: Vec<BurstRanking>,
+}
+
+impl CompositionPick {
+    /// Every Stage A reject of this group's bursts, burst by burst, best first.
+    pub fn burst_rejected(&self) -> impl Iterator<Item = &(PhotoId, FinalScore)> {
+        self.bursts.iter().flat_map(|b| b.rejected().iter())
+    }
+
+    /// Every photo the group holds: kept, rejected and burst rejects.
+    pub fn all_photo_ids(&self) -> impl Iterator<Item = PhotoId> + '_ {
+        self.kept
+            .iter()
+            .chain(self.rejected.iter())
+            .chain(self.burst_rejected())
+            .map(|(pid, _)| *pid)
+    }
 }
 
 /// K2 selection policy. `Fixed(k)` keeps a constant K2 across every
@@ -410,20 +679,28 @@ const AUTO_K2_MAX: usize = 5;
 ///
 /// Sharpness (global and per-face) is re-normalized WITHIN the composition group
 /// here — not carried over from the Stage A burst normalization — so photos from
-/// different bursts are compared on a consistent scale.
+/// different bursts are compared on a consistent scale. `burst_of` maps each
+/// photo to its Stage A burst so that aesthetic / composition noise between
+/// survivors of one burst is flattened (see [`score_group_final`]).
 pub fn select_top_k_per_composition(
     composition_groups: &[CompositionGroup],
     features: &HashMap<PhotoId, PhotoFeatures>,
     policy: K2Policy,
-    weights: &TechWeights,
+    tech_weights: &TechWeights,
+    weights: &ScoringWeights,
+    burst_of: &HashMap<PhotoId, usize>,
 ) -> Vec<CompositionPick> {
     composition_groups
         .iter()
         .map(|cg| {
-            let members = collect_members(&cg.photo_ids, features);
-            let scored = score_group_final(&members, weights);
+            // Photos without a known burst get a key no real burst uses.
+            let members = collect_members(&cg.photo_ids, features, |pid, i| {
+                burst_of.get(pid).copied().unwrap_or(usize::MAX - i)
+            });
+            let scored =
+                score_group_final(&members, tech_weights, &weights.composition, ScoreProfile::Composition);
             let mut ranked: Vec<(PhotoId, FinalScore)> =
-                members.iter().map(|(id, ..)| (*id, scored[id].1)).collect();
+                members.iter().map(|m| (m.id, scored[&m.id].1)).collect();
             ranked.sort_by(|a, b| b.1.value.partial_cmp(&a.1.value).unwrap_or(Ordering::Equal));
             let k = match policy {
                 K2Policy::Fixed(k2) => k2.min(ranked.len()),
@@ -434,6 +711,7 @@ pub fn select_top_k_per_composition(
                 group: cg.clone(),
                 kept: ranked,
                 rejected,
+                bursts: vec![],
             }
         })
         .collect()
@@ -463,11 +741,12 @@ fn auto_k(ranked: &[(PhotoId, FinalScore)]) -> usize {
     k
 }
 
-/// For each burst, rank photos by the full scene-aware final score (sharpness
-/// normalized within the burst) and split into kept/rejected at K1. Aesthetic,
-/// composition, and face quality therefore influence the burst keeper instead of
-/// it being chosen on technical merit alone. The stored `TechScore` is unchanged
-/// so reports keep working; only the ranking key differs.
+/// For each burst, rank photos by the burst-profile final score (sharpness
+/// normalized within the burst) and split into kept/rejected at K1. Face
+/// quality therefore influences the burst keeper instead of it being chosen on
+/// technical merit alone, while aesthetic / composition only break ties. The
+/// stored `TechScore` is unchanged so reports keep working; only the ranking
+/// key differs.
 ///
 /// Photos missing tech scores (e.g. feature extraction failed) fall through with
 /// the group untouched.
@@ -475,11 +754,13 @@ pub fn select_top_k_per_group(
     groups: &[Group],
     features: &HashMap<PhotoId, PhotoFeatures>,
     k1: usize,
-    weights: &TechWeights,
+    tech_weights: &TechWeights,
+    weights: &ScoringWeights,
 ) -> Vec<SelectedGroup> {
     let mut out = Vec::with_capacity(groups.len());
     for group in groups {
-        let members = collect_members(&group.photo_ids, features);
+        // One burst: every frame shares the de-noising key.
+        let members = collect_members(&group.photo_ids, features, |_, _| 0);
 
         if members.is_empty() {
             // No scoring possible — keep the group's photos unscored, none rejected.
@@ -487,13 +768,14 @@ pub fn select_top_k_per_group(
                 group: group.clone(),
                 kept: vec![],
                 rejected: vec![],
+                finals: HashMap::new(),
             });
             continue;
         }
 
-        let scored = score_group_final(&members, weights);
+        let scored = score_group_final(&members, tech_weights, &weights.burst, ScoreProfile::Burst);
         let mut ranked: Vec<(PhotoId, TechScore)> =
-            members.iter().map(|(id, ..)| (*id, scored[id].0)).collect();
+            members.iter().map(|m| (m.id, scored[&m.id].0)).collect();
         // Rank by the blended final value, not tech alone.
         ranked.sort_by(|a, b| {
             scored[&b.0]
@@ -515,9 +797,62 @@ pub fn select_top_k_per_group(
             group: updated,
             kept: ranked,
             rejected,
+            finals: scored.into_iter().map(|(id, (_, fs))| (id, fs)).collect(),
         });
     }
     out
+}
+
+/// Hand every multi-frame burst to the composition group its survivors ended
+/// up in, so the burst's Stage A rejects can be reviewed (and rescued) next to
+/// the frame that beat them — and are dropped with the group's other rejects
+/// when they aren't.
+///
+/// A burst goes to the group holding its best survivor. Bursts whose survivors
+/// aren't in any composition group — no CLIP (no Stage B at all) or a missing
+/// embedding — become a group of their own, with the survivors as the kept
+/// photos, so every scored photo is reviewable whether or not Stage B ran.
+pub fn attach_bursts(
+    mut picks: Vec<CompositionPick>,
+    stage_a: &[SelectedGroup],
+) -> Vec<CompositionPick> {
+    let mut pick_of: HashMap<PhotoId, usize> = HashMap::new();
+    for (i, cp) in picks.iter().enumerate() {
+        for (pid, _) in cp.kept.iter().chain(cp.rejected.iter()) {
+            pick_of.insert(*pid, i);
+        }
+    }
+    for sg in stage_a {
+        if sg.kept.is_empty() {
+            continue; // unscored group — nothing to review
+        }
+        let ranking = BurstRanking {
+            burst_id: sg.group.id,
+            ranked: sg.ranked_finals(),
+            kept: sg.kept.len(),
+        };
+        let home = sg.kept.iter().find_map(|(pid, _)| pick_of.get(pid).copied());
+        match home {
+            Some(i) => {
+                if ranking.ranked.len() >= 2 {
+                    picks[i].bursts.push(ranking);
+                }
+            }
+            None => {
+                let kept: Vec<(PhotoId, FinalScore)> = ranking.ranked[..ranking.kept].to_vec();
+                picks.push(CompositionPick {
+                    group: CompositionGroup {
+                        id: GroupId::new(),
+                        photo_ids: kept.iter().map(|(p, _)| *p).collect(),
+                    },
+                    kept,
+                    rejected: vec![],
+                    bursts: if ranking.ranked.len() >= 2 { vec![ranking] } else { vec![] },
+                });
+            }
+        }
+    }
+    picks
 }
 
 #[cfg(test)]
@@ -588,7 +923,24 @@ mod tests {
     }
 
     fn member(id: PhotoId, sharp: f32, aes: f32, comp: f32, face: FaceInfo) -> GroupMember {
-        (id, RawTechScores { exposure: 0.8, wb: 0.8, sharpness_raw: sharp, noise: 0.8 }, aes, comp, face)
+        GroupMember {
+            id,
+            raw: RawTechScores { exposure: 0.8, wb: 0.8, sharpness_raw: sharp, noise: 0.8 },
+            aesthetic: aes,
+            composition: comp,
+            face,
+            burst: 0,
+            sharp_cells: None,
+        }
+    }
+
+    fn score_composition(members: &[GroupMember]) -> HashMap<PhotoId, (TechScore, FinalScore)> {
+        score_group_final(
+            members,
+            &TechWeights::default(),
+            &SceneWeights::default_composition(),
+            ScoreProfile::Composition,
+        )
     }
 
     #[test]
@@ -599,7 +951,7 @@ mod tests {
             .zip([10.0, 50.0, 100.0])
             .map(|(id, s)| member(*id, s, 0.5, 0.5, FaceInfo::default()))
             .collect();
-        let scored = score_group_final(&members, &TechWeights::default());
+        let scored = score_composition(&members);
         let sharp: Vec<f32> = ids.iter().map(|id| scored[id].0.sharpness).collect();
         assert!(sharp[0] < sharp[1] && sharp[1] < sharp[2], "sharpness monotone within group");
         // Landscape (no faces) → value rises with tech (aes/comp constant).
@@ -617,7 +969,7 @@ mod tests {
             member(sharp_closed, 100.0, 0.5, 0.5, FaceInfo { faces: vec![face(0.25, Some(0.1))] }),
             member(soft_open, 10.0, 0.5, 0.5, FaceInfo { faces: vec![face(0.25, Some(0.9))] }),
         ];
-        let scored = score_group_final(&members, &TechWeights::default());
+        let scored = score_composition(&members);
         assert!(
             scored[&soft_open].1.value > scored[&sharp_closed].1.value,
             "open-eyes frame should win despite lower sharpness"
@@ -688,9 +1040,17 @@ mod tests {
         let members: Vec<GroupMember> = frames
             .iter()
             .zip(&ids)
-            .map(|((_, img), id)| (*id, compute_raw_scores(img, &photo), 0.5, 0.5, FaceInfo::default()))
+            .map(|((_, img), id)| GroupMember {
+                id: *id,
+                raw: compute_raw_scores(img, &photo),
+                aesthetic: 0.5,
+                composition: 0.5,
+                face: FaceInfo::default(),
+                burst: 0,
+                sharp_cells: None,
+            })
             .collect();
-        let scored = score_group_final(&members, &TechWeights::default());
+        let scored = score_composition(&members);
         let clean_v = scored[&ids[0]].1.value;
         for (i, (name, _)) in frames.iter().enumerate().skip(1) {
             let v = scored[&ids[i]].1.value;
@@ -738,6 +1098,10 @@ mod tests {
                 composition: 0.5,
                 face_bonus: 0.0,
                 value,
+                weights: None,
+                profile: ScoreProfile::Composition,
+                faces: 0,
+                closed_eyes: 0,
             },
         )
     }
@@ -774,4 +1138,127 @@ mod tests {
         let ranked = vec![fake_pair(0.6)];
         assert_eq!(auto_k(&ranked), 1);
     }
+
+    #[test]
+    fn denoise_flattens_noise_within_a_burst_but_keeps_real_gaps() {
+        // Two frames of one burst 0.02 apart (inside AESTHETIC_NOISE) → tie.
+        let d = denoise_within_bursts(&[0.60, 0.62], &[0, 0], AESTHETIC_NOISE);
+        assert!((d[0] - d[1]).abs() < 1e-6, "{d:?}");
+        // A 0.2 gap is real → mostly kept.
+        let d = denoise_within_bursts(&[0.50, 0.70], &[0, 0], AESTHETIC_NOISE);
+        assert!(d[1] - d[0] > 0.18, "{d:?}");
+        // Differences between bursts are untouched.
+        let d = denoise_within_bursts(&[0.50, 0.62], &[0, 1], AESTHETIC_NOISE);
+        assert_eq!(d, vec![0.50, 0.62]);
+    }
+
+    #[test]
+    fn burst_profile_prefers_sharper_frame_over_aesthetic_noise() {
+        // Landscape burst: frame A is 10 % sharper, frame B scores 0.03 higher
+        // on aesthetic (noise-level). Under the burst profile A must win.
+        let (a, b) = (PhotoId::new(), PhotoId::new());
+        let members = vec![
+            member(a, 110.0, 0.60, 0.5, FaceInfo::default()),
+            member(b, 100.0, 0.63, 0.5, FaceInfo::default()),
+        ];
+        let scored = score_group_final(
+            &members,
+            &TechWeights::default(),
+            &SceneWeights::default_burst(),
+            ScoreProfile::Burst,
+        );
+        assert!(scored[&a].1.value > scored[&b].1.value);
+        assert_eq!(scored[&a].1.profile, ScoreProfile::Burst);
+        assert_eq!(scored[&a].1.weights, Some(SceneWeights::default_burst().landscape));
+        // The reported aesthetic stays the model's own value.
+        assert!((scored[&b].1.aesthetic - 0.63).abs() < 1e-6);
+    }
+
+    fn fs(value: f32) -> FinalScore {
+        fake_pair(value).1
+    }
+
+    fn selected(ids: &[PhotoId], k: usize) -> SelectedGroup {
+        let ts = TechScore { exposure: 0.5, wb: 0.5, sharpness: 0.5, noise: 0.5, tech: 0.5 };
+        let group = Group { id: GroupId::new(), photo_ids: ids.to_vec(), representative: ids[0] };
+        SelectedGroup {
+            group,
+            kept: ids[..k].iter().map(|p| (*p, ts)).collect(),
+            rejected: ids[k..].iter().map(|p| (*p, ts)).collect(),
+            finals: ids.iter().enumerate().map(|(i, p)| (*p, fs(0.9 - i as f32 * 0.1))).collect(),
+        }
+    }
+
+    #[test]
+    fn burst_rejects_join_the_group_of_their_best_survivor() {
+        let burst: Vec<PhotoId> = (0..4).map(|_| PhotoId::new()).collect();
+        let lone = PhotoId::new();
+        let other = PhotoId::new();
+        let cg = CompositionGroup { id: GroupId::new(), photo_ids: vec![burst[0], other] };
+        let picks = vec![CompositionPick {
+            group: cg,
+            kept: vec![(burst[0], fs(0.8))],
+            rejected: vec![(other, fs(0.7))],
+            bursts: vec![],
+        }];
+        let stage_a = vec![selected(&burst, 1), selected(&[lone], 1), selected(&[other], 1)];
+        let out = attach_bursts(picks, &stage_a);
+        // The lone photo had no composition group → it gets its own.
+        assert_eq!(out.len(), 2);
+        let rejects: Vec<PhotoId> = out[0].burst_rejected().map(|(p, _)| *p).collect();
+        assert_eq!(rejects, burst[1..].to_vec());
+        assert_eq!(out[0].bursts[0].ranked[0].0, burst[0]);
+        assert_eq!(out[1].kept[0].0, lone);
+        assert!(out[1].bursts.is_empty(), "single-frame bursts aren't attached");
+        let all: Vec<PhotoId> = out[0].all_photo_ids().collect();
+        assert_eq!(all.len(), 5);
+    }
+
+    #[test]
+    fn without_stage_b_every_burst_becomes_a_reviewable_group() {
+        let burst: Vec<PhotoId> = (0..3).map(|_| PhotoId::new()).collect();
+        let out = attach_bursts(vec![], &[selected(&burst, 2)]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].kept.len(), 2);
+        assert_eq!(out[0].burst_rejected().count(), 1);
+    }
+    #[test]
+    fn burst_sharpness_follows_where_the_burst_is_focused() {
+        // Three frames focused on the subject (cell 0), one whose focus
+        // slipped onto busy background (cell 35, very high detail). Its own
+        // best cells beat everyone's, but on the burst's focus cells it is soft.
+        let cells = |subject: f32, background: f32| {
+            let mut g = vec![1.0f32; 36];
+            g[0] = subject;
+            g[1] = subject * 0.9;
+            g[35] = background;
+            g
+        };
+        let mk = |sharp_cells: Vec<f32>| {
+            let raw = crate::scoring::sharpness::top_mean(&sharp_cells, 3);
+            let mut m = member(PhotoId::new(), raw, 0.5, 0.5, FaceInfo::default());
+            m.sharp_cells = Some(sharp_cells);
+            m
+        };
+        let members = vec![
+            mk(cells(100.0, 20.0)),
+            mk(cells(98.0, 20.0)),
+            mk(cells(96.0, 20.0)),
+            mk(cells(30.0, 400.0)),
+        ];
+        let scored = score_group_final(
+            &members,
+            &TechWeights::default(),
+            &SceneWeights::default_burst(),
+            ScoreProfile::Burst,
+        );
+        let slipped = scored[&members[3].id].0.sharpness;
+        let best = scored[&members[0].id].0.sharpness;
+        assert!(best > slipped, "focused {best} vs slipped {slipped}");
+
+        // Composition groups don't align spatially: plain raw values decide.
+        let comp = score_composition(&members);
+        assert!(comp[&members[3].id].0.sharpness > comp[&members[0].id].0.sharpness);
+    }
+
 }

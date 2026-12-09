@@ -1,6 +1,8 @@
 import { memo } from "react";
+import { CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { CompositionPickView } from "@/lib/types";
+import { effectiveVerdict, groupPhotos, isOverridden, isReviewed } from "@/lib/selection";
+import type { CompositionPickView, Decisions } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useM } from "@/lib/i18n";
 import { Thumb } from "./Thumb";
@@ -8,19 +10,22 @@ import { Thumb } from "./Thumb";
 interface Props {
   runId: string;
   pick: CompositionPickView;
-  overrides: Set<string>;
+  decisions: Decisions;
   onClick: () => void;
 }
 
-function GroupCardImpl({ runId, pick, overrides, onClick }: Props) {
+function GroupCardImpl({ runId, pick, decisions, onClick }: Props) {
   const m = useM();
-  const total = pick.kept.length + pick.rejected.length;
+  const photos = groupPhotos(pick);
+  const total = photos.length;
+  const keptCount = photos.filter(
+    (g) => effectiveVerdict(g.algo, g.photo.photo_id, decisions) === "keep"
+  ).length;
   const rep = pick.kept[0] || pick.rejected[0];
   const thumb = rep ? api.thumbUrl(runId, rep.photo_id) : "";
-  // Count of any user flips in this group (both directions).
-  const overrideCount =
-    pick.rejected.filter((r) => overrides.has(r.photo_id)).length +
-    pick.kept.filter((k) => overrides.has(k.photo_id)).length;
+  // Photos whose verdict the user changed (both directions).
+  const overrideCount = photos.filter((g) => isOverridden(g.algo, g.photo.photo_id, decisions)).length;
+  const reviewed = total > 1 && isReviewed(pick, decisions);
 
   return (
     <button
@@ -54,11 +59,14 @@ function GroupCardImpl({ runId, pick, overrides, onClick }: Props) {
         <span
           className={cn(
             "absolute z-20 bottom-2 left-2 text-[0.65rem] font-semibold uppercase tracking-wider px-2 py-0.5 rounded text-white",
-            pick.kept.length > 0 ? "bg-[var(--success)]" : "bg-foreground/60"
+            keptCount > 0 ? "bg-[var(--success)]" : "bg-foreground/60"
           )}
         >
-          {pick.kept.length} {m.groupCard.keptSuffix}
+          {keptCount} {m.groupCard.keptSuffix}
         </span>
+        {reviewed && (
+          <CheckCircle2 className="absolute z-20 top-2 left-2 h-5 w-5 text-white drop-shadow fill-[var(--success)]" />
+        )}
         {overrideCount > 0 && (
           <span className="absolute z-20 bottom-2 right-2 bg-primary text-primary-foreground text-[0.65rem] font-semibold uppercase tracking-wider px-2 py-0.5 rounded">
             +{overrideCount}
@@ -83,5 +91,5 @@ function GroupCardImpl({ runId, pick, overrides, onClick }: Props) {
 /// Memoized: this card lives in a virtualized strip; without memo every
 /// unrelated parent re-render (e.g. an override flip on a different group)
 /// re-renders all visible cards. Cheap equality on `pick` (stable ref from
-/// the report) + `overrides` (a Set — stable until `setOverrides` runs).
+/// the report) + `decisions` (a Map replaced only when a decision changes).
 export const GroupCard = memo(GroupCardImpl);

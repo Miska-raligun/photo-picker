@@ -36,6 +36,24 @@ pub struct JsonCompositionGroup<'a> {
     pub id: String,
     pub member_ids: Vec<String>,
     pub picks: Vec<JsonPick<'a>>,
+    /// The multi-frame bursts the group's photos came from, each ranked by
+    /// its burst score; frames past `kept` lost to a sibling at Stage A.
+    pub bursts: Vec<JsonBurst<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonBurst<'a> {
+    pub id: String,
+    pub kept: usize,
+    pub photos: Vec<JsonBurstPhoto<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonBurstPhoto<'a> {
+    pub id: String,
+    pub path: &'a Path,
+    pub sha256_short: String,
+    pub final_score: FinalScore,
 }
 
 #[derive(Debug, Serialize)]
@@ -169,10 +187,31 @@ pub fn write_json_report(
                     });
                 }
             }
+            let bursts = cp
+                .bursts
+                .iter()
+                .map(|b| JsonBurst {
+                    id: b.burst_id.0.to_string(),
+                    kept: b.kept,
+                    photos: b
+                        .ranked
+                        .iter()
+                        .filter_map(|(pid, fs)| {
+                            photos.get(pid).map(|p| JsonBurstPhoto {
+                                id: pid.0.to_string(),
+                                path: &p.path,
+                                sha256_short: hex::encode(p.sha256_short),
+                                final_score: *fs,
+                            })
+                        })
+                        .collect(),
+                })
+                .collect();
             JsonCompositionGroup {
                 id: cp.group.id.0.to_string(),
                 member_ids: cp.group.photo_ids.iter().map(|p| p.0.to_string()).collect(),
                 picks,
+                bursts,
             }
         })
         .collect();

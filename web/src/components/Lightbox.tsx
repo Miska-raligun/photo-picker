@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { SCENE_WEIGHTS } from "@/lib/constants";
+import { weightsFor } from "@/lib/constants";
 import { useM } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -30,6 +30,8 @@ export interface LightboxFinalScore {
   composition: number;
   face_bonus: number;
   value: number;
+  /// The blend weights that produced `value`, when the server recorded them.
+  weights?: { tech: number; aesthetic: number; composition: number; face_bonus: number } | null;
 }
 
 export interface LightboxDetails {
@@ -83,6 +85,9 @@ interface Props {
   /// uses; called without arguments because the lightbox already knows the
   /// "current photo" via the parent's lightbox-index state.
   onToggleVerdict?: () => void;
+  /// Set the current photo's verdict outright (P keep, X drop, U back to the
+  /// algorithm's verdict). Optional; without it only Space toggles.
+  onSetVerdict?: (v: "keep" | "drop" | null) => void;
   /// The user's flag/note for the current photo. Shown + editable in the
   /// details panel when `onSetTag` is provided.
   tag?: { flag?: boolean; note?: string } | null;
@@ -138,6 +143,7 @@ export function Lightbox({
   details,
   inPlace,
   onToggleVerdict,
+  onSetVerdict,
   tag,
   onSetTag,
   similar,
@@ -204,6 +210,16 @@ export function Lightbox({
           e.preventDefault();
           onToggleVerdict();
         }
+      } else if (
+        onSetVerdict &&
+        details &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        ["p", "x", "u"].includes(e.key.toLowerCase())
+      ) {
+        e.preventDefault();
+        const k = e.key.toLowerCase();
+        onSetVerdict(k === "p" ? "keep" : k === "x" ? "drop" : null);
       } else if (scale > 1) {
         // Zoomed → arrows pan (existing behavior).
         const step = 60;
@@ -254,6 +270,7 @@ export function Lightbox({
     details,
     inPlace,
     onToggleVerdict,
+    onSetVerdict,
   ]);
 
   /// Zoom by `factor` around `anchor` in container coords. When anchor is
@@ -606,7 +623,8 @@ function DetailsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filename]);
   const fs = details.finalScore;
-  const weights = SCENE_WEIGHTS[fs.scene] ?? SCENE_WEIGHTS.mixed;
+  const weights = weightsFor(fs);
+  const willKeep = details.overridden ? !details.kept : details.kept;
   const components = [
     { key: "tech", label: m.detail.scoreTech, value: fs.tech, weight: weights.tech },
     { key: "aesthetic", label: m.detail.scoreAesthetic, value: fs.aesthetic, weight: weights.aesthetic },
@@ -656,12 +674,12 @@ function DetailsPanel({
             <Badge
               className={cn(
                 "text-[0.65rem] font-semibold uppercase tracking-wider",
-                details.kept
+                willKeep
                   ? "bg-[var(--success)] text-white"
-                  : "bg-foreground/40 text-background"
+                  : "bg-destructive text-white"
               )}
             >
-              {details.kept ? m.detail.verdictWillKeep : m.detail.verdictWillDrop}
+              {willKeep ? m.detail.verdictWillKeep : m.detail.verdictWillDrop}
             </Badge>
             <Badge
               variant="outline"

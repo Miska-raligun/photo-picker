@@ -3,6 +3,17 @@
 
 export type Scene = "portrait" | "landscape" | "mixed";
 
+export interface ScoreWeights {
+  tech: number;
+  aesthetic: number;
+  composition: number;
+  face_bonus: number;
+}
+
+/// Which contest a score was computed for: choosing among the frames of one
+/// burst, or among the burst survivors of one composition group.
+export type ScoreProfile = "burst" | "composition";
+
 export interface FinalScore {
   scene: Scene;
   tech: number;
@@ -10,6 +21,19 @@ export interface FinalScore {
   composition: number;
   face_bonus: number;
   value: number;
+  /** The blend weights actually used (absent on runs from older servers). */
+  weights?: ScoreWeights | null;
+  profile?: ScoreProfile;
+  faces?: number;
+  /** Faces whose eyes were confidently closed. */
+  closed_eyes?: number;
+}
+
+export interface BurstInfo {
+  id: string;
+  /** 1 = the burst's best frame. */
+  rank: number;
+  size: number;
 }
 
 export interface PhotoView {
@@ -18,6 +42,15 @@ export interface PhotoView {
   captured_at: string | null;
   iso: number | null;
   final_score: FinalScore | null;
+  /** Present for photos from multi-frame bursts. */
+  burst?: BurstInfo;
+}
+
+export interface GroupReviewHints {
+  total: number;
+  /** Smallest score gap of any keep/drop call in the group; null = no contest. */
+  margin: number | null;
+  closed_eyes_kept: boolean;
 }
 
 export interface CompositionPickView {
@@ -26,6 +59,43 @@ export interface CompositionPickView {
   scene: Scene;
   kept: PhotoView[];
   rejected: PhotoView[];
+  /** Frames that lost to a better frame of their burst (Stage A). */
+  burst_rejected?: PhotoView[];
+  review?: GroupReviewHints;
+}
+
+/// The user's verdict on a photo, stored server-side by file content.
+export type Verdict = "keep" | "drop";
+export type Decisions = ReadonlyMap<string, Verdict>;
+
+export interface RunEval {
+  groups: number;
+  reviewed: number;
+  decided: number;
+  changed: number;
+  top1_agreement: number | null;
+  precision: number | null;
+  recall: number | null;
+}
+
+export interface FitStat {
+  profile: ScoreProfile;
+  scene: Scene;
+  pairs: number;
+  default_weights: ScoreWeights;
+  learned_weights: ScoreWeights;
+  default_accuracy: number | null;
+  cv_accuracy: number | null;
+}
+
+export interface LearnedWeights {
+  fitted_at: number;
+  decisions: number;
+  stats: FitStat[];
+}
+
+export interface LearningState {
+  learned: LearnedWeights | null;
 }
 
 export interface PipelineReport {
@@ -70,10 +140,23 @@ export interface RunRecord {
   explanations: Record<number, ExplanationRecord>;
 }
 
+export interface AiRankEntry {
+  photo_id: string;
+  /** 1 = best. */
+  rank: number;
+  reason: string;
+}
+
 export interface ExplanationRecord {
   provider: string;
   model: string;
   text: string;
+  /** Parsed ranking, best first; null when the reply couldn't be parsed. */
+  ranking?: AiRankEntry[] | null;
+  /** Photos the model would keep. */
+  keep?: string[];
+  summary?: string | null;
+  images_sent?: number;
 }
 
 export interface ScanRequest {
@@ -98,6 +181,8 @@ export interface ScanRequest {
   enable_face?: boolean;
   in_place?: boolean;
   adaptive_thresholds?: boolean;
+  /** Score with the weights fitted to the user's own decisions. */
+  use_learned_weights?: boolean;
   link_mode?: "copy" | "hardlink" | "symlink";
   thumbnail_long_edge?: number;
   execution_provider?: ExecutionProvider;

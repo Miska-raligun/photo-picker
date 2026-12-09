@@ -32,11 +32,42 @@ pub fn decode_thumbnail_for(photo: &PhotoRef, spec: ThumbnailSpec) -> Result<Dyn
     decode_thumbnail_with_format(&photo.path, photo.format, spec)
 }
 
+/// Long edge of the detail image feature extraction measures sharpness and
+/// eyes on. Burst frames differ by a missed focus or a little motion blur,
+/// which a 1024 px thumbnail (one pixel ≈ 6 of a 24 MP frame) averages away.
+pub const DETAIL_LONG_EDGE: u32 = 2560;
+
+/// One decode, two sizes: the analysis thumbnail (`spec`) and — when the
+/// source is meaningfully larger than the thumbnail — a detail image capped
+/// at `detail_long_edge`. The thumbnail is resized from the detail image, so
+/// the full-size frame is resampled once.
+pub fn decode_for_analysis(
+    photo: &PhotoRef,
+    spec: ThumbnailSpec,
+    detail_long_edge: u32,
+) -> Result<(DynamicImage, Option<DynamicImage>)> {
+    let img = decode_upright(&photo.path, photo.format)?;
+    let longest = img.width().max(img.height());
+    let detail_edge = detail_long_edge.max(spec.long_edge);
+    // Not worth a second image when it would barely beat the thumbnail.
+    if longest as f32 <= spec.long_edge as f32 * 1.25 || detail_edge <= spec.long_edge {
+        return Ok((downscale(img, spec.long_edge), None));
+    }
+    let detail = downscale(img, detail_edge);
+    let thumb = downscale(detail.clone(), spec.long_edge);
+    Ok((thumb, Some(detail)))
+}
+
 fn decode_thumbnail_with_format(
     path: &Path,
     format: ImageFormat,
     spec: ThumbnailSpec,
 ) -> Result<DynamicImage> {
+    Ok(downscale(decode_upright(path, format)?, spec.long_edge))
+}
+
+/// Decode at full size and apply the EXIF orientation.
+fn decode_upright(path: &Path, format: ImageFormat) -> Result<DynamicImage> {
     let img = match format {
         ImageFormat::Jpeg => decode_image_file(path)?,
         ImageFormat::Raw(_kind) => {
@@ -64,8 +95,7 @@ fn decode_thumbnail_with_format(
     // store pixels in sensor order + an orientation tag; without this, portrait
     // shots are processed and displayed sideways (and YuNet, trained on upright
     // faces, misses them). RAW embedded previews follow the same convention.
-    let img = apply_exif_orientation(img, super::exif::read_orientation(path));
-    Ok(downscale(img, spec.long_edge))
+    Ok(apply_exif_orientation(img, super::exif::read_orientation(path)))
 }
 
 /// Apply an EXIF orientation value (1–8) to an image. Value 1 (and anything

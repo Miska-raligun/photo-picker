@@ -9,11 +9,18 @@
 //! - **Eye-open**: the OCEC classifier (see [`super::eye_state`]) on eye
 //!   crops aligned to the eye keypoints. Falls back to a Laplacian-energy
 //!   heuristic when the model can't load or the face is too small.
-//! - **Smile**: mouth-corner spread relative to interocular distance.
-//! - **Local sharpness**: Laplacian variance inside the face box.
+//! - **Smile**: mouth-corner spread relative to interocular distance (frontal
+//!   faces only — turned heads foreshorten the mouth unevenly).
+//! - **Local sharpness**: noise-corrected Laplacian variance inside the face
+//!   box.
+//!
+//! Detection runs on the thumbnail; when the pipeline also supplies a larger
+//! detail image, face sharpness and the eye crops of small faces are taken
+//! from it instead, so faces in group shots get a real eye-state verdict.
 
 use super::eye_state::{
-    combine_eyes, sample_eye_patch, EyeGeometry, EYE_CROP_WIDTH_RATIO, EYE_INPUT_H, EYE_INPUT_W,
+    combine_eyes, is_profile, sample_eye_patch, EyeGeometry, EYE_CROP_WIDTH_RATIO, EYE_INPUT_H,
+    EYE_INPUT_W,
 };
 use super::face::{FaceBox, FaceDetector, FaceInfo};
 use crate::error::{Error, Result};
@@ -98,7 +105,11 @@ impl YunetFaceDetector {
 
 impl FaceDetector for YunetFaceDetector {
     fn detect(&self, thumb: &DynamicImage) -> FaceInfo {
-        match self.detect_inner(thumb) {
+        self.detect_with_detail(thumb, None)
+    }
+
+    fn detect_with_detail(&self, thumb: &DynamicImage, detail: Option<&DynamicImage>) -> FaceInfo {
+        match self.detect_inner(thumb, detail) {
             Ok(faces) => faces,
             Err(err) => {
                 tracing::warn!(%err, "yunet face detection failed");
@@ -108,8 +119,12 @@ impl FaceDetector for YunetFaceDetector {
     }
 }
 
+/// Eye crops narrower than this many thumbnail pixels are taken from the
+/// detail image when there is one (1.5× the classifier's input width).
+const DETAIL_EYE_CROP_PX: f32 = EYE_INPUT_W as f32 * 1.5;
+
 impl YunetFaceDetector {
-    fn detect_inner(&self, thumb: &DynamicImage) -> Result<FaceInfo> {
+    fn detect_inner(&self, thumb: &DynamicImage, detail: Option<&DynamicImage>) -> Result<FaceInfo> {
         let (tensor, meta) = preprocess(thumb);
         let input = Tensor::from_array(tensor)
             .map_err(|e| Error::Config(format!("yunet input: {e}")))?;
@@ -155,6 +170,16 @@ impl YunetFaceDetector {
         // Derive per-face signals from the projected bbox + keypoints.
         if !faces.is_empty() {
             let gray = thumb.to_luma8();
+            // Detail image (if it is really larger): luma + its noise floor
+            // for face sharpness; RGB lazily, only if a small face needs it.
+            let detail = detail.filter(|d| d.width() > thumb.width());
+            let detail_scale = detail.map(|d| d.width() as f32 / thumb.width().max(1) as f32);
+            let detail_gray = detail.map(|d| {
+                let g = d.to_luma8();
+                let sigma = crate::scoring::noise::estimate_noise_sigma(&g);
+                (g, sigma)
+            });
+            let mut detail_rgb: Option<image::RgbImage> = None;
             // Eye crops for the learned classifier, batched across all faces
             // so the whole photo costs one inference: (face index, profile).
             let mut eye_jobs: Vec<(usize, bool)> = Vec::new();
@@ -165,15 +190,27 @@ impl YunetFaceDetector {
             };
             let (tw, th) = (gray.width(), gray.height());
             for (face_idx, (f, raw)) in faces.iter_mut().zip(kept.iter()).enumerate() {
-                // (a) bbox-local sharpness (group-normalized downstream).
+                // (a) bbox-local sharpness (group-normalized downstream),
+                //     on the detail image when there is one.
                 let bx = ((f.x * tw as f32) as u32).min(tw.saturating_sub(1));
                 let by = ((f.y * th as f32) as u32).min(th.saturating_sub(1));
                 let bw = ((f.w * tw as f32) as u32).min(tw - bx);
                 let bh = ((f.h * th as f32) as u32).min(th - by);
                 if bw >= 8 && bh >= 8 {
-                    let roi = image::imageops::crop_imm(&gray, bx, by, bw, bh).to_image();
-                    f.local_sharpness =
-                        Some(crate::scoring::sharpness::laplacian_variance(&roi));
+                    f.local_sharpness = Some(match &detail_gray {
+                        Some((dg, sigma)) => {
+                            let (dw, dh) = (dg.width() as f32, dg.height() as f32);
+                            crate::scoring::sharpness::region_sharpness(
+                                dg,
+                                (f.x * dw) as u32,
+                                (f.y * dh) as u32,
+                                ((f.w * dw) as u32).max(3),
+                                ((f.h * dh) as u32).max(3),
+                                *sigma,
+                            )
+                        }
+                        None => crate::scoring::sharpness::region_sharpness(&gray, bx, by, bw, bh, 0.0),
+                    });
                 }
 
                 // (b) Project keypoints from 640×640 input space to source.
@@ -226,23 +263,51 @@ impl YunetFaceDetector {
 
                 // (c') Queue both eyes for the OCEC classifier. Its result
                 //      replaces the heuristic above after the batch runs.
+                //      Small faces are cropped from the detail image, where
+                //      their eyes span several times more pixels.
+                let (re_src, le_src, nose_src) =
+                    (to_src(raw.kps[0]), to_src(raw.kps[1]), to_src(raw.kps[2]));
                 if let Some(rgb) = &rgb {
-                    if let Some(g) = EyeGeometry::from_keypoints(
-                        to_src(raw.kps[0]),
-                        to_src(raw.kps[1]),
-                        to_src(raw.kps[2]),
-                    ) {
+                    let thumb_geo = EyeGeometry::from_keypoints(re_src, le_src, nose_src);
+                    let thumb_crop = {
+                        let (dx, dy) = (le_src.0 - re_src.0, le_src.1 - re_src.1);
+                        (dx * dx + dy * dy).sqrt() * EYE_CROP_WIDTH_RATIO
+                    };
+                    let from_detail = match (detail, detail_scale) {
+                        (Some(d), Some(k)) if thumb_crop < DETAIL_EYE_CROP_PX => {
+                            // Build the unscaled geometry without the size
+                            // gate, then gate at detail resolution.
+                            EyeGeometry::from_keypoints(
+                                (re_src.0 * k, re_src.1 * k),
+                                (le_src.0 * k, le_src.1 * k),
+                                (nose_src.0 * k, nose_src.1 * k),
+                            )
+                            .map(|g| (g, d))
+                        }
+                        _ => None,
+                    };
+                    let job = match from_detail {
+                        Some((g, d)) => {
+                            let drgb = detail_rgb.get_or_insert_with(|| d.to_rgb8());
+                            Some((g, &*drgb))
+                        }
+                        None => thumb_geo.map(|g| (g, rgb)),
+                    };
+                    if let Some((g, src)) = job {
                         let width = g.interocular * EYE_CROP_WIDTH_RATIO;
-                        sample_eye_patch(rgb, g.right_eye, width, g.angle, &mut eye_batch);
-                        sample_eye_patch(rgb, g.left_eye, width, g.angle, &mut eye_batch);
+                        sample_eye_patch(src, g.right_eye, width, g.angle, &mut eye_batch);
+                        sample_eye_patch(src, g.left_eye, width, g.angle, &mut eye_batch);
                         eye_jobs.push((face_idx, g.profile));
                     }
                 }
 
                 // (d) Smile heuristic: mouth-corner spread normalized by
                 //     interocular distance. Neutral ≈ 0.6–0.7, smile ≈ 0.85+.
-                if let (Some((rex, rey)), Some((lex, ley)), Some((rmx, rmy)), Some((lmx, lmy))) =
-                    (re, le, rm, lm)
+                //     Skipped for turned heads, where the far mouth corner
+                //     and eye foreshorten unevenly and the ratio is noise.
+                let frontal = !is_profile(re_src, le_src, nose_src);
+                if let (true, Some((rex, rey)), Some((lex, ley)), Some((rmx, rmy)), Some((lmx, lmy))) =
+                    (frontal, re, le, rm, lm)
                 {
                     let inter = (((lex as f32 - rex as f32).powi(2)
                         + (ley as f32 - rey as f32).powi(2))

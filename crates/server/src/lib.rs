@@ -7,7 +7,9 @@
 pub mod app;
 pub mod assets;
 pub mod config;
+pub mod decisions;
 pub mod handlers;
+pub mod review;
 pub mod state;
 pub mod style;
 
