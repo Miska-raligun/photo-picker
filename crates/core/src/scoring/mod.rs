@@ -10,6 +10,7 @@ pub mod aesthetic;
 mod aesthetic_laion_weights;
 pub mod composition;
 pub mod eye_state;
+pub mod learn;
 pub mod exposure;
 pub mod face;
 #[cfg(feature = "onnx")]

@@ -45,9 +45,30 @@ pub struct RunRecord {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExplanationRecord {
+    /// Provider (and, for custom endpoints, model) the answer came from.
+    /// Also the cache key, with the answer language.
     pub provider: String,
     pub model: String,
+    /// The model's raw reply.
     pub text: String,
+    /// The parsed ranking, best first, when the reply was usable.
+    pub ranking: Option<Vec<AiRankEntry>>,
+    /// Photos the model would keep (a subset of `ranking`).
+    pub keep: Vec<String>,
+    pub summary: Option<String>,
+    /// How many of the group's photos were sent (large groups are capped).
+    pub images_sent: usize,
+    #[serde(skip)]
+    pub language: String,
+}
+
+/// One photo's place in a VLM ranking.
+#[derive(Debug, Clone, Serialize)]
+pub struct AiRankEntry {
+    pub photo_id: String,
+    /// 1 = best.
+    pub rank: usize,
+    pub reason: String,
 }
 
 /// Bounded in-memory LRU for rendered JPEG previews / thumbnails. Keyed on

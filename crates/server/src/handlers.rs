@@ -1,4 +1,4 @@
-use crate::state::{AppState, ExplanationRecord, RunRecord, RunStatus};
+use crate::state::{AiRankEntry, AppState, ExplanationRecord, RunRecord, RunStatus};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json};
@@ -10,7 +10,8 @@ use photo_pick_core::models::ExecutionProvider;
 use photo_pick_core::pipeline::{normalize_k2, LinkMode, Pipeline, PipelineConfig};
 use photo_pick_core::scoring::CompositionPick;
 use photo_pick_core::vlm::{
-    explain_group_prompt, AnthropicProvider, OpenAiProvider, VlmImage, VlmProvider, VlmRequest,
+    explain_group_prompt, parse_ranking, AnthropicProvider, OpenAiProvider, VlmImage, VlmProvider,
+    VlmRequest,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -82,6 +83,10 @@ pub struct ScanRequest {
     /// Apply portrait/landscape bias to Stage A/B thresholds.
     #[serde(default = "default_adaptive")]
     pub adaptive_thresholds: bool,
+    /// Score with the weights fitted to the user's decisions
+    /// (`POST /api/learning/fit`) instead of the built-in ones.
+    #[serde(default)]
+    pub use_learned_weights: bool,
 }
 
 fn default_k1() -> usize { 3 }
@@ -281,6 +286,16 @@ pub async fn scan(
     // Cloned for the runs-index persist after the pipeline completes.
     let state_for_task = state.clone();
     let run_id_for_task = run_id.clone();
+    // Resolved now so a later re-fit can't change a scan that's queued.
+    let learned_weights = if req.use_learned_weights {
+        let w = crate::review::learned_scoring_weights(&state);
+        if w.is_none() {
+            tracing::warn!("learned weights requested but none fitted; using built-ins");
+        }
+        w
+    } else {
+        None
+    };
     let req_for_task = req;
     let source_for_task = source;
     let artifacts_for_task = artifacts;
@@ -329,6 +344,9 @@ pub async fn scan(
         cfg.materialize_picks = false;
         cfg.execution_provider = parse_provider(&req_for_task.execution_provider);
         cfg.adaptive_thresholds = req_for_task.adaptive_thresholds;
+        if let Some(w) = learned_weights {
+            cfg.scoring_weights = w;
+        }
         let pipeline = Pipeline::new(cfg);
         let sink = crate::state::ChannelProgressSink {
             stream: progress_stream_inner.clone(),
@@ -1201,6 +1219,10 @@ pub async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
+/// Most photos one explain request sends; bigger groups send their
+/// survivors first, then the best burst rejects.
+const VLM_MAX_IMAGES: usize = 8;
+
 #[derive(Debug, Deserialize)]
 pub struct ExplainRequest {
     /// Index into the run's composition_picks vector.
@@ -1257,7 +1279,7 @@ pub async fn explain(
             return (StatusCode::NOT_FOUND, "run not found").into_response();
         };
         if let Some(cached) = rec.explanations.get(&req.composition_index) {
-            if cached.provider == cache_provider_key {
+            if cached.provider == cache_provider_key && cached.language == req.language {
                 return Json(serde_json::to_value(cached).unwrap()).into_response();
             }
         }
@@ -1275,25 +1297,27 @@ pub async fn explain(
             })
             .unwrap_or("unknown")
             .to_string();
-        let kept_count = pick.kept.len();
-        let total = pick.kept.len() + pick.rejected.len();
-        // Keep the full PhotoRef (real format + sha256_short) so the blocking
-        // task can hit the scan's disk thumbnail cache and, on a miss, take the
-        // cheap RAW embedded-preview path instead of a full-resolution decode.
+        let kept_count = pick.kept.len().max(1);
+        // Every photo of the group — composition survivors, then the burst
+        // rejects best first — capped so the request stays a sensible size.
+        let mut burst_rejects: Vec<_> = pick.burst_rejected().collect();
+        burst_rejects.sort_by(|a, b| b.1.value.total_cmp(&a.1.value));
         let entries: Vec<(String, photo_pick_core::ingest::PhotoRef)> = pick
             .kept
             .iter()
             .chain(pick.rejected.iter())
+            .chain(burst_rejects)
             .filter_map(|(pid, _)| {
                 let p = rec.photos.get(pid)?;
                 let label = p.path.file_name()?.to_string_lossy().to_string();
                 Some((label, p.clone()))
             })
+            .take(VLM_MAX_IMAGES)
             .collect();
-        (scene, kept_count, total, entries, rec.output.clone())
+        (scene, kept_count, entries)
     };
 
-    let (scene, kept_count, _total, entries, output_dir) = snapshot;
+    let (scene, kept_count, entries) = snapshot;
     let provider_name = req.provider.clone();
     let vlm_override = req.vlm;
     let cache_key_for_task = cache_provider_key.clone();
@@ -1319,18 +1343,11 @@ pub async fn explain(
             },
         };
 
-        // Reuse the 480px JPEGs the scan already wrote to `<output>/.thumbs`
-        // (no decode at all on a hit). Misses render in parallel on a pool
-        // bounded by the CPU count (so a big RAW group doesn't decode dozens of
-        // full frames at once), preserving attachment order. Previously every
-        // photo was decoded at full resolution, sequentially, and RAW files
-        // were forced down the JPEG decoder — they failed and were silently
-        // dropped.
-        let thumbs = photo_pick_core::output::ThumbDiskCache::new(
-            output_dir.join(".thumbs"),
-            photo_pick_core::output::DEFAULT_THUMB_LONG_EDGE,
-            photo_pick_core::output::DEFAULT_THUMB_QUALITY,
-        );
+        // Large enough to judge focus and eyes: 1280 px for small groups,
+        // 1024 px when there are more frames to send. Decoded in parallel on
+        // a pool bounded by the CPU count (RAW files take the cheap embedded-
+        // preview path), preserving attachment order.
+        let long_edge = if entries.len() <= 4 { 1280 } else { 1024 };
         let prep_start = std::time::Instant::now();
         let n_workers = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1345,22 +1362,29 @@ pub async fn explain(
                 scope.spawn(|| loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some((label, photo)) = entries.get(i) else { break };
-                    match thumbs.read_or_render(photo) {
+                    let encoded = decode_thumbnail_for(photo, ThumbnailSpec { long_edge })
+                        .and_then(|img| encode_jpeg(&img, 85));
+                    match encoded {
                         Ok(jpeg_bytes) => {
                             *slots[i].lock().unwrap() =
                                 Some(VlmImage { jpeg_bytes, label: label.clone() });
                         }
                         Err(e) => {
-                            tracing::warn!(path = %photo.path.display(), error = %e, "vlm explain: thumbnail failed; photo omitted");
+                            tracing::warn!(path = %photo.path.display(), error = %e, "vlm explain: image failed; photo omitted");
                         }
                     }
                 });
             }
         });
-        let images: Vec<VlmImage> = slots
-            .into_iter()
-            .filter_map(|s| s.into_inner().ok().flatten())
-            .collect();
+        // Attachment number (1-based) → photo id, for the photos that made it.
+        let mut sent_ids: Vec<String> = Vec::new();
+        let mut images: Vec<VlmImage> = Vec::new();
+        for (slot, (_, photo)) in slots.into_iter().zip(&entries) {
+            if let Some(img) = slot.into_inner().ok().flatten() {
+                sent_ids.push(photo.id.0.to_string());
+                images.push(img);
+            }
+        }
         tracing::info!(
             n_images = images.len(),
             elapsed_ms = prep_start.elapsed().as_millis() as u64,
@@ -1371,14 +1395,33 @@ pub async fn explain(
         }
         let total = images.len();
 
-        let prompt = explain_group_prompt(&scene, kept_count, total, &language);
-        let req = VlmRequest::new(prompt, images);
+        let prompt = explain_group_prompt(&scene, kept_count.min(total), total, &language);
+        let req = VlmRequest::new(prompt, images).with_max_tokens(1600);
         let text = provider.complete(&req).map_err(|e| e.to_string())?;
+        let parsed = parse_ranking(&text, total);
+        let id_of = |image: usize| sent_ids.get(image - 1).cloned();
+        let ranking = parsed.as_ref().map(|r| {
+            r.ranking
+                .iter()
+                .enumerate()
+                .filter_map(|(i, x)| {
+                    Some(AiRankEntry { photo_id: id_of(x.image)?, rank: i + 1, reason: x.reason.clone() })
+                })
+                .collect::<Vec<_>>()
+        });
         Ok(ExplanationRecord {
             // Provider field doubles as cache key; embed model so swaps invalidate.
             provider: cache_key_for_task,
             model: provider.model().to_string(),
             text,
+            keep: parsed
+                .as_ref()
+                .map(|r| r.keep.iter().filter_map(|i| id_of(*i)).collect())
+                .unwrap_or_default(),
+            summary: parsed.and_then(|r| r.summary),
+            ranking,
+            images_sent: total,
+            language,
         })
     })
     .await;

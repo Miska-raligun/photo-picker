@@ -38,6 +38,7 @@ tracing-subscriber = { workspace = true }
 uuid               = { workspace = true }
 anyhow             = { workspace = true }
 dirs               = { workspace = true }
+rusqlite           = { workspace = true }
 trash              = { workspace = true }
 rust-embed         = { workspace = true }
 mime_guess         = { workspace = true }

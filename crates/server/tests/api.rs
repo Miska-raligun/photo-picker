@@ -695,3 +695,222 @@ async fn rehydration_keeps_live_photos_of_runs_without_composition_groups() {
         assert_eq!(resp.status(), StatusCode::OK, "photo must stay in the run");
     }
 }
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+}
+
+fn score(value: f32) -> photo_pick_core::scoring::FinalScore {
+    use photo_pick_core::scoring::{FinalScore, Scene};
+    FinalScore {
+        scene: Scene::Landscape,
+        tech: value,
+        aesthetic: 0.5,
+        composition: 0.5,
+        face_bonus: 0.0,
+        value,
+        weights: None,
+        profile: Default::default(),
+        faces: 0,
+        closed_eyes: 0,
+    }
+}
+
+#[tokio::test]
+async fn decisions_follow_file_content_across_runs_and_drive_eval() {
+    use photo_pick_core::group::{CompositionGroup, GroupId};
+    use photo_pick_core::scoring::CompositionPick;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shoot");
+    std::fs::create_dir_all(&root).unwrap();
+    let mk = |name: &str, sha: u8| {
+        let (id, mut p) = photo_ref(root.join(name));
+        p.sha256_short = [sha; 16];
+        (id, p)
+    };
+    let (a, pa) = mk("a.jpg", 1);
+    let (b, pb) = mk("b.jpg", 2);
+    let (c, pc) = mk("c.jpg", 3);
+    let pick = CompositionPick {
+        group: CompositionGroup { id: GroupId::new(), photo_ids: vec![a, b, c] },
+        kept: vec![(a, score(0.9))],
+        rejected: vec![(b, score(0.6)), (c, score(0.3))],
+        bursts: vec![],
+    };
+
+    let state = test_state(tmp.path());
+    let run_id = insert_run(
+        &state,
+        root.clone(),
+        tmp.path().join("out"),
+        vec![(a, pa.clone()), (b, pb.clone()), (c, pc.clone())],
+    )
+    .await;
+    state.runs.lock().await.get_mut(&run_id).unwrap().composition_picks = vec![pick];
+    let app = router(state.clone());
+
+    // The user prefers b over the algorithm's a.
+    let (st, body) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/runs/{run_id}/decisions"),
+        Some(serde_json::json!({ "set": {
+            a.0.to_string(): "drop", b.0.to_string(): "keep", c.0.to_string(): "drop"
+        }})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["decisions"][b.0.to_string()], "keep");
+    assert_eq!(body["decisions"].as_object().unwrap().len(), 3);
+
+    let (_, ev) = send_json(&app, "GET", &format!("/api/runs/{run_id}/eval"), None).await;
+    assert_eq!(ev["groups"], 1);
+    assert_eq!(ev["reviewed"], 1);
+    assert_eq!(ev["changed"], 2);
+    assert_eq!(ev["top1_agreement"], 0.0);
+
+    // A re-scan sees the same files under new photo ids: decisions carry over.
+    let (a2, _) = photo_ref(pa.path.clone());
+    let (b2, _) = photo_ref(pb.path.clone());
+    let other = insert_run(
+        &state,
+        root.clone(),
+        tmp.path().join("out2"),
+        vec![(a2, PhotoRef { id: a2, ..pa }), (b2, PhotoRef { id: b2, ..pb })],
+    )
+    .await;
+    let (_, body) = send_json(&app, "GET", &format!("/api/runs/{other}/decisions"), None).await;
+    assert_eq!(body["decisions"][a2.0.to_string()], "drop");
+    assert_eq!(body["decisions"][b2.0.to_string()], "keep");
+
+    // Clearing one decision un-reviews the group.
+    let (_, body) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/runs/{run_id}/decisions"),
+        Some(serde_json::json!({ "set": { a.0.to_string(): null } })),
+    )
+    .await;
+    assert_eq!(body["decisions"].as_object().unwrap().len(), 2);
+    let (_, ev) = send_json(&app, "GET", &format!("/api/runs/{run_id}/eval"), None).await;
+    assert_eq!(ev["reviewed"], 0);
+
+    // Unknown photo ids are rejected, not silently stored.
+    let (st, _) = send_json(
+        &app,
+        "PUT",
+        &format!("/api/runs/{run_id}/decisions"),
+        Some(serde_json::json!({ "set": { uuid::Uuid::new_v4().to_string(): "keep" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Fitting works (too few pairs → built-ins, with stats) and is saved.
+    let (st, body) = send_json(&app, "POST", "/api/learning/fit", None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["learned"]["stats"].as_array().unwrap().len(), 6);
+    let (_, body) = send_json(&app, "GET", "/api/learning", None).await;
+    assert!(body["learned"].is_object());
+    let (st, _) = send_json(&app, "DELETE", "/api/learning", None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, body) = send_json(&app, "GET", "/api/learning", None).await;
+    assert!(body["learned"].is_null());
+}
+
+#[tokio::test]
+async fn explain_sends_burst_rejects_and_maps_the_json_ranking_to_photos() {
+    use photo_pick_core::group::{CompositionGroup, GroupId};
+    use photo_pick_core::scoring::{BurstRanking, CompositionPick};
+
+    // A stand-in OpenAI-compatible endpoint: counts the attached images and
+    // answers with a fenced JSON ranking (image 3 best).
+    let seen_images = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = seen_images.clone();
+    let fake = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+            let seen = seen.clone();
+            async move {
+                let n = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+                    .filter(|part| part["type"] == "image_url")
+                    .count();
+                seen.store(n, std::sync::atomic::Ordering::SeqCst);
+                let answer = "```json\n{\"ranking\": [{\"image\": 3, \"reason\": \"sharpest\"}, \
+                              {\"image\": 1, \"reason\": \"ok\"}, {\"image\": 2, \"reason\": \"blurred\"}], \
+                              \"keep\": [3], \"summary\": \"3 wins\"}\n```";
+                axum::Json(serde_json::json!({
+                    "choices": [{ "message": { "role": "assistant", "content": answer } }]
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shoot");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut photos = Vec::new();
+    for (i, name) in ["a.jpg", "b.jpg", "c.jpg"].iter().enumerate() {
+        let path = root.join(name);
+        image::RgbImage::from_pixel(64, 48, image::Rgb([40 * i as u8, 90, 160])).save(&path).unwrap();
+        photos.push(photo_ref(path));
+    }
+    let (a, b, c) = (photos[0].0, photos[1].0, photos[2].0);
+    // a survives the composition contest; b survived its burst but lost the
+    // composition contest; c lost the burst to b.
+    let pick = CompositionPick {
+        group: CompositionGroup { id: GroupId::new(), photo_ids: vec![a, b] },
+        kept: vec![(a, score(0.9))],
+        rejected: vec![(b, score(0.6))],
+        bursts: vec![BurstRanking { burst_id: GroupId::new(), ranked: vec![(b, score(0.6)), (c, score(0.4))], kept: 1 }],
+    };
+    let state = test_state(tmp.path());
+    let run_id = insert_run(&state, root, tmp.path().join("out"), photos).await;
+    state.runs.lock().await.get_mut(&run_id).unwrap().composition_picks = vec![pick];
+    let app = router(state);
+
+    let (st, body) = post_json(
+        &app,
+        &format!("/api/runs/{run_id}/explain"),
+        serde_json::json!({
+            "composition_index": 0,
+            "language": "en",
+            "vlm": {
+                "provider": "openai",
+                "base_url": format!("http://{addr}/v1/chat/completions"),
+                "api_key": "test",
+                "model": "fake-vlm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(seen_images.load(std::sync::atomic::Ordering::SeqCst), 3, "burst reject is sent too");
+    assert_eq!(body["images_sent"], 3);
+    let ranked: Vec<&str> = body["ranking"].as_array().unwrap().iter().map(|r| r["photo_id"].as_str().unwrap()).collect();
+    assert_eq!(ranked, vec![c.0.to_string(), a.0.to_string(), b.0.to_string()]);
+    assert_eq!(body["ranking"][0]["rank"], 1);
+    assert_eq!(body["ranking"][0]["reason"], "sharpest");
+    assert_eq!(body["keep"], serde_json::json!([c.0.to_string()]));
+    assert_eq!(body["summary"], "3 wins");
+}

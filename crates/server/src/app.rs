@@ -1,5 +1,6 @@
 use crate::assets;
 use crate::handlers;
+use crate::review;
 use crate::state::AppState;
 use crate::style;
 use axum::extract::{Request, State};
@@ -34,6 +35,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/runs/:id/preview/:photo_id", get(handlers::get_preview))
         .route("/api/runs/:id/explain", post(handlers::explain))
         .route("/api/runs/:id/apply", post(handlers::apply))
+        .route(
+            "/api/runs/:id/decisions",
+            get(review::get_decisions).put(review::put_decisions),
+        )
+        .route("/api/runs/:id/eval", get(review::run_eval))
+        .route("/api/learning", get(review::get_learning).delete(review::delete_learning))
+        .route("/api/learning/fit", post(review::fit_learning))
         .route("/api/runs/:id/export", post(handlers::export))
         .route("/api/style/preset", post(style::style_preset))
         .route("/api/style/preview", post(style::style_preview))

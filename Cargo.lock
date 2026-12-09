@@ -2091,6 +2091,7 @@ dependencies = [
  "image",
  "mime_guess",
  "photo-pick-core",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",
