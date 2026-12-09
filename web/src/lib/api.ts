@@ -4,6 +4,9 @@ import type {
   BrowseResponse,
   ExecutionProvider,
   ExplanationRecord,
+  LearningState,
+  RunEval,
+  Verdict,
   DuplicateReport,
   ExportResult,
   RunDiff,
@@ -73,6 +76,51 @@ export const api = {
 
   async getRun(id: string): Promise<RunRecord> {
     return request(`/api/runs/${id}`);
+  },
+
+  /// The user's keep/drop decisions for a run's photos (stored server-side
+  /// by file content, so they carry over between scans of the same files).
+  async getDecisions(runId: string): Promise<Record<string, Verdict>> {
+    const r = await request<{ decisions: Record<string, Verdict> }>(
+      `/api/runs/${runId}/decisions`
+    );
+    return r.decisions;
+  },
+
+  /// Set (`keep` / `drop`) or clear (`null`) decisions; returns the run's
+  /// full decision map afterwards.
+  async putDecisions(
+    runId: string,
+    set: Record<string, Verdict | null>
+  ): Promise<Record<string, Verdict>> {
+    const r = await request<{ decisions: Record<string, Verdict> }>(
+      `/api/runs/${runId}/decisions`,
+      {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ set }),
+      }
+    );
+    return r.decisions;
+  },
+
+  /// How the run's picks compare with the user's decisions.
+  async runEval(runId: string): Promise<RunEval> {
+    return request(`/api/runs/${runId}/eval`);
+  },
+
+  async getLearning(): Promise<LearningState> {
+    return request("/api/learning");
+  },
+
+  /// Fit scoring weights to every decision so far (saved server-side).
+  async fitLearning(): Promise<LearningState> {
+    return request("/api/learning/fit", { method: "POST" });
+  },
+
+  async deleteLearning(): Promise<void> {
+    const resp = await fetch("/api/learning", { method: "DELETE", headers: authHeaders() });
+    if (!resp.ok) throw new ApiError(resp.status, await resp.text().catch(() => resp.statusText));
   },
 
   async browse(path?: string): Promise<BrowseResponse> {

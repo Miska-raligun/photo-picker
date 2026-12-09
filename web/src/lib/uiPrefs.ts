@@ -38,3 +38,32 @@ export function saveCardSize(size: CardSize): void {
     // storage disabled — preference lives for this tab only
   }
 }
+
+const REVIEW_QUEUE_KEY = "photo-pick.reviewQueue";
+
+export interface ReviewQueuePrefs {
+  filter: "all" | "needs" | "unreviewed" | "multi";
+  sort: "time" | "priority";
+}
+
+/// The review page's queue filter and order, remembered across runs.
+export function loadReviewQueue(): ReviewQueuePrefs {
+  const fallback: ReviewQueuePrefs = { filter: "unreviewed", sort: "time" };
+  try {
+    const v = JSON.parse(localStorage.getItem(REVIEW_QUEUE_KEY) ?? "null");
+    if (!v || typeof v !== "object") return fallback;
+    const filter = ["all", "needs", "unreviewed", "multi"].includes(v.filter) ? v.filter : fallback.filter;
+    const sort = v.sort === "priority" || v.sort === "time" ? v.sort : fallback.sort;
+    return { filter, sort };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveReviewQueue(prefs: ReviewQueuePrefs): void {
+  try {
+    localStorage.setItem(REVIEW_QUEUE_KEY, JSON.stringify(prefs));
+  } catch {
+    // storage disabled — the choice lasts for this page only
+  }
+}

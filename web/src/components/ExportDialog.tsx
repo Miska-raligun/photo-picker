@@ -20,7 +20,7 @@ import { BrowseDialog, type BrowseResult } from "./BrowseDialog";
 import { api } from "@/lib/api";
 import { useM } from "@/lib/i18n";
 import { finalKeptIds } from "@/lib/selection";
-import type { CompositionPickView, PhotoTag } from "@/lib/types";
+import type { CompositionPickView, PhotoTag, Decisions } from "@/lib/types";
 import { toast } from "sonner";
 
 interface Props {
@@ -28,7 +28,7 @@ interface Props {
   onOpenChange: (v: boolean) => void;
   runId: string;
   picks: CompositionPickView[];
-  overrides: Set<string>;
+  decisions: Decisions;
   /// User flags/notes for this run — feed the optional XMP sidecars
   /// (flagged ⇒ rating 5, note ⇒ dc:description).
   tags: Map<string, PhotoTag>;
@@ -36,9 +36,9 @@ interface Props {
 
 type LinkMode = "copy" | "hardlink" | "symlink";
 
-export function ExportDialog({ open, onOpenChange, runId, picks, overrides, tags }: Props) {
+export function ExportDialog({ open, onOpenChange, runId, picks, decisions, tags }: Props) {
   const m = useM();
-  const keptIds = finalKeptIds(picks, overrides);
+  const keptIds = finalKeptIds(picks, decisions);
   const [target, setTarget] = useState<string | null>(null);
   const [linkMode, setLinkMode] = useState<LinkMode>("copy");
   const [browseOpen, setBrowseOpen] = useState(false);

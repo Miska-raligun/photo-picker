@@ -19,13 +19,24 @@ export function ShortcutsDialog({
   const m = useM();
   const groups: { title: string; items: [string, string][] }[] = [
     {
-      title: m.shortcuts.groupGrid,
+      title: m.shortcuts.groupReview,
       items: [
-        ["Click", m.shortcuts.gridClick],
+        ["← / →", m.shortcuts.rvArrows],
+        ["P / X", m.shortcuts.rvKeepDrop],
+        ["U", m.shortcuts.rvReset],
+        ["Space", m.shortcuts.rvSpace],
+        ["O", m.shortcuts.rvOnly],
+        ["Enter", m.shortcuts.rvEnter],
+        ["J / K", m.shortcuts.rvGroups],
+        ["Z", m.shortcuts.rvView],
+        ["C", m.shortcuts.rvCompare],
+        ["A / Shift + A", m.shortcuts.rvAi],
+        ["F", m.shortcuts.rvFlag],
+        ["G", m.shortcuts.rvOverview],
+        ["Ctrl/⌘ + Z / Shift + Z", m.shortcuts.rvUndo],
         ["Shift + Click", m.shortcuts.gridShift],
         ["Ctrl/⌘ + Click", m.shortcuts.gridCtrl],
-        ["Esc", m.shortcuts.gridEsc],
-        ["← / →", m.shortcuts.gridArrows],
+        ["Esc", m.shortcuts.rvEsc],
       ],
     },
     {
@@ -34,7 +45,7 @@ export function ShortcutsDialog({
         ["← / →", m.shortcuts.lbArrows],
         ["Home / End", m.shortcuts.lbHomeEnd],
         ["PgUp / PgDn", m.shortcuts.lbPage],
-        ["Space", m.shortcuts.lbSpace],
+        ["Space / P / X / U", m.shortcuts.lbSpace],
         ["I", m.shortcuts.lbInfo],
         ["+ / − / 0", m.shortcuts.lbZoom],
         [m.shortcuts.lbWheelKey, m.shortcuts.lbWheel],

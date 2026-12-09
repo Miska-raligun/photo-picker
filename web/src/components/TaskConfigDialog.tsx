@@ -73,6 +73,13 @@ export function TaskConfigDialog({
   const [enableClip, setEnableClip] = useState(initial.enable_clip);
   const [enableFace, setEnableFace] = useState(initial.enable_face);
   const [adaptiveThresholds, setAdaptiveThresholds] = useState(initial.adaptive_thresholds);
+  // Remembered across scans: once the user opts into their learned weights
+  // they shouldn't have to tick it on every run.
+  const [useLearned, setUseLearnedState] = useState(loadUseLearned);
+  const setUseLearned = (v: boolean) => {
+    setUseLearnedState(v);
+    saveUseLearned(v);
+  };
   const [thumbLongEdge, setThumbLongEdge] = useState(1024);
   const [executionProvider, setExecutionProvider] = useState<ExecutionProvider>("cpu");
   const [availableProviders, setAvailableProviders] = useState<ExecutionProvider[]>(["cpu"]);
@@ -153,6 +160,7 @@ export function TaskConfigDialog({
         enable_clip: enableClip,
         enable_face: enableFace,
         adaptive_thresholds: adaptiveThresholds,
+        use_learned_weights: useLearned,
         thumbnail_long_edge: thumbLongEdge,
         execution_provider: executionProvider,
         ...(files && files.length > 0 ? { files } : { root: source }),
@@ -242,12 +250,20 @@ export function TaskConfigDialog({
 
           {/* Plain-language essentials kept visible. */}
           <section>
-            <CheckboxRow
-              label={m.scanForm.enableFaceLabel}
-              desc={m.scanForm.enableFaceDesc}
-              checked={enableFace}
-              onChange={setEnableFace}
-            />
+            <div className="space-y-4">
+              <CheckboxRow
+                label={m.scanForm.enableFaceLabel}
+                desc={m.scanForm.enableFaceDesc}
+                checked={enableFace}
+                onChange={setEnableFace}
+              />
+              <CheckboxRow
+                label={m.scanForm.useLearnedLabel}
+                desc={m.scanForm.useLearnedDesc}
+                checked={useLearned}
+                onChange={setUseLearned}
+              />
+            </div>
           </section>
 
           {/* Advanced — every raw engine knob lives here. Closed by default. */}
@@ -529,4 +545,22 @@ function CheckboxRow({
       </div>
     </label>
   );
+}
+
+const USE_LEARNED_KEY = "photo-pick.useLearnedWeights";
+
+function loadUseLearned(): boolean {
+  try {
+    return localStorage.getItem(USE_LEARNED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveUseLearned(v: boolean): void {
+  try {
+    localStorage.setItem(USE_LEARNED_KEY, v ? "1" : "0");
+  } catch {
+    // storage disabled — the choice lasts for this dialog only
+  }
 }

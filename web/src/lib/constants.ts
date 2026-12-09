@@ -1,4 +1,5 @@
-/// Per-scene final-score weights — mirrors `FinalWeights::for_scene` in the
+/// Built-in composition-contest weights per scene — mirrors the defaults of
+/// `FinalWeights::for_scene` in the
 /// Rust core (`crates/core/src/scoring/mod.rs`). The details panels use these
 /// to grey out terms that don't contribute for the scene (e.g. `face_bonus`
 /// for landscape) and to highlight the dominant contributor.
@@ -18,3 +19,9 @@ export const SCENE_WEIGHTS: Record<string, SceneWeights> = {
   landscape: { tech: 0.35, aesthetic: 0.55, composition: 0.10, face_bonus: 0.00 },
   mixed: { tech: 0.32, aesthetic: 0.40, composition: 0.10, face_bonus: 0.18 },
 };
+
+/// The weights that produced a score: the ones the server recorded with it,
+/// or — for runs from older servers — the built-in table for its scene.
+export function weightsFor(fs: { scene: string; weights?: SceneWeights | null }): SceneWeights {
+  return fs.weights ?? SCENE_WEIGHTS[fs.scene] ?? SCENE_WEIGHTS.mixed;
+}

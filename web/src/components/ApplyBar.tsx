@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Loader2, ShieldAlert, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,14 +12,14 @@ import {
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
 import { useM } from "@/lib/i18n";
-import { finalDropIds } from "@/lib/selection";
-import type { ApplyResult, CompositionPickView } from "@/lib/types";
+import { finalDropIds, groupPhotos } from "@/lib/selection";
+import type { ApplyResult, CompositionPickView, Decisions } from "@/lib/types";
 import { toast } from "sonner";
 
 interface Props {
   runId: string;
   picks: CompositionPickView[];
-  overrides: Set<string>;
+  decisions: Decisions;
   sourceRoot: string;
   /// Called after a successful apply. Receives the server response so the
   /// caller can clear overrides on the photo ids that were actually deleted
@@ -27,18 +27,24 @@ interface Props {
   onDone: (result: ApplyResult) => void;
 }
 
-export function ApplyBar({ runId, picks, overrides, sourceRoot, onDone }: Props) {
+export function ApplyBar({ runId, picks, decisions, sourceRoot, onDone }: Props) {
   const m = useM();
-  // Final delete set across all groups, folding in user overrides.
-  const toDelete = finalDropIds(picks, overrides);
+  // Final delete set across all groups (burst rejects included), folding in
+  // the user's decisions.
+  // Memoized: the preflight effect below depends on it, and a fresh array
+  // every render would re-run the preflight in a loop while the dialog is open.
+  const toDelete = useMemo(() => finalDropIds(picks, decisions), [picks, decisions]);
   // Filenames for the same set, so the confirm dialog can show actual names.
   const dropSet = new Set(toDelete);
-  const deleteFilenames = picks
-    .flatMap((p) => [...p.kept, ...p.rejected])
-    .filter((ph) => dropSet.has(ph.photo_id))
-    .map((ph) => ph.filename)
+  const all = picks.flatMap(groupPhotos);
+  const deleteFilenames = all
+    .filter((g) => dropSet.has(g.photo.photo_id))
+    .map((g) => g.photo.filename)
     .filter((n): n is string => !!n);
-  const overrideCount = overrides.size;
+  // Photos the algorithm would delete that the user chose to keep.
+  const overrideCount = all.filter(
+    (g) => g.algo === "drop" && decisions.get(g.photo.photo_id) === "keep"
+  ).length;
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [mode, setMode] = useState<"trash" | "delete">("trash");
