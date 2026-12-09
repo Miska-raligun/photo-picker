@@ -8,6 +8,7 @@ use photo_pick_core::ingest::{
 };
 use photo_pick_core::models::ExecutionProvider;
 use photo_pick_core::pipeline::{normalize_k2, LinkMode, Pipeline, PipelineConfig};
+use photo_pick_core::scoring::CompositionPick;
 use photo_pick_core::vlm::{
     explain_group_prompt, AnthropicProvider, OpenAiProvider, VlmImage, VlmProvider, VlmRequest,
 };
@@ -729,25 +730,7 @@ pub async fn get_run(
         .composition_picks
         .iter()
         .enumerate()
-        .map(|(idx, cp)| {
-            let scene = cp
-                .kept
-                .first()
-                .or_else(|| cp.rejected.first())
-                .map(|(_, fs)| match fs.scene {
-                    photo_pick_core::scoring::Scene::Portrait => "portrait",
-                    photo_pick_core::scoring::Scene::Landscape => "landscape",
-                    photo_pick_core::scoring::Scene::Mixed => "mixed",
-                })
-                .unwrap_or("unknown");
-            serde_json::json!({
-                "index": idx,
-                "id": cp.group.id.0.to_string(),
-                "scene": scene,
-                "kept": cp.kept.iter().map(|(pid, fs)| photo_view(rec, pid, Some(*fs))).collect::<Vec<_>>(),
-                "rejected": cp.rejected.iter().map(|(pid, fs)| photo_view(rec, pid, Some(*fs))).collect::<Vec<_>>(),
-            })
-        })
+        .map(|(idx, cp)| pick_view(rec, idx, cp))
         .collect();
     resp["composition_picks"] = serde_json::Value::Array(picks_view);
 
@@ -979,6 +962,79 @@ fn photo_view(
         "captured_at": p.and_then(|p| p.captured_at),
         "iso": p.and_then(|p| p.iso),
         "final_score": final_score,
+    })
+}
+
+fn scene_label(s: photo_pick_core::scoring::Scene) -> &'static str {
+    match s {
+        photo_pick_core::scoring::Scene::Portrait => "portrait",
+        photo_pick_core::scoring::Scene::Landscape => "landscape",
+        photo_pick_core::scoring::Scene::Mixed => "mixed",
+    }
+}
+
+/// Smallest score margin of any keep/drop call made in the group: the last
+/// kept vs the first rejected photo of the composition contest, and the
+/// last survivor vs the first reject of each burst. `None` when the group
+/// held no contest (a single photo). A small margin means the call was close.
+fn decision_margin(cp: &CompositionPick) -> Option<f32> {
+    let mut margin: Option<f32> = None;
+    let mut push = |m: f32| margin = Some(margin.map_or(m, |cur: f32| cur.min(m)));
+    if let (Some(k), Some(r)) = (cp.kept.last(), cp.rejected.first()) {
+        push(k.1.value - r.1.value);
+    }
+    for b in &cp.bursts {
+        if b.kept >= 1 && b.kept < b.ranked.len() {
+            push(b.ranked[b.kept - 1].1.value - b.ranked[b.kept].1.value);
+        }
+    }
+    margin
+}
+
+/// Review-facing JSON for one composition group: kept / rejected members,
+/// the Stage A rejects of its bursts, and hints for "what needs a human".
+fn pick_view(rec: &RunRecord, idx: usize, cp: &CompositionPick) -> serde_json::Value {
+    let scene = cp
+        .kept
+        .first()
+        .or_else(|| cp.rejected.first())
+        .map(|(_, fs)| scene_label(fs.scene))
+        .unwrap_or("unknown");
+    // Photo → (burst id, rank within burst, burst size) for multi-frame bursts.
+    let mut burst_of: HashMap<photo_pick_core::ingest::PhotoId, (String, usize, usize)> =
+        HashMap::new();
+    for b in &cp.bursts {
+        let bid = b.burst_id.0.to_string();
+        for (rank, (pid, _)) in b.ranked.iter().enumerate() {
+            burst_of.insert(*pid, (bid.clone(), rank + 1, b.ranked.len()));
+        }
+    }
+    let with_burst = |pid: &photo_pick_core::ingest::PhotoId,
+                      fs: photo_pick_core::scoring::FinalScore| {
+        let mut v = photo_view(rec, pid, Some(fs));
+        if let Some((bid, rank, size)) = burst_of.get(pid) {
+            v["burst"] = serde_json::json!({ "id": bid, "rank": rank, "size": size });
+        }
+        v
+    };
+    let kept: Vec<_> = cp.kept.iter().map(|(pid, fs)| with_burst(pid, *fs)).collect();
+    let rejected: Vec<_> = cp.rejected.iter().map(|(pid, fs)| with_burst(pid, *fs)).collect();
+    let burst_rejected: Vec<_> =
+        cp.burst_rejected().map(|(pid, fs)| with_burst(pid, *fs)).collect();
+    let total = kept.len() + rejected.len() + burst_rejected.len();
+    let closed_eyes_kept = cp.kept.iter().any(|(_, fs)| fs.closed_eyes > 0);
+    serde_json::json!({
+        "index": idx,
+        "id": cp.group.id.0.to_string(),
+        "scene": scene,
+        "kept": kept,
+        "rejected": rejected,
+        "burst_rejected": burst_rejected,
+        "review": {
+            "total": total,
+            "margin": decision_margin(cp),
+            "closed_eyes_kept": closed_eyes_kept,
+        },
     })
 }
 
@@ -1716,7 +1772,7 @@ pub async fn export(
         let score_stars: HashMap<String, u8> = if req.write_xmp && req.score_ratings {
             let mut by_photo: HashMap<photo_pick_core::ingest::PhotoId, f32> = HashMap::new();
             for cp in &rec.composition_picks {
-                for (pid, fs) in cp.kept.iter().chain(cp.rejected.iter()) {
+                for (pid, fs) in cp.kept.iter().chain(cp.rejected.iter()).chain(cp.burst_rejected()) {
                     by_photo.insert(*pid, fs.aesthetic);
                 }
             }

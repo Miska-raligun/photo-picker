@@ -2,7 +2,7 @@ use super::{hash::HashOnlyExtractor, FeatureExtractor, PhotoFeatures};
 use crate::error::Result;
 use crate::ingest::PhotoRef;
 use crate::scoring::{
-    compute_raw_scores, learned_aesthetic, AestheticScorer, CompositionScorer, FaceDetector,
+    compute_raw_scores_detailed, learned_aesthetic, AestheticScorer, CompositionScorer, FaceDetector,
     HeuristicAestheticScorer, HeuristicCompositionScorer, NoFaceDetectorStub,
 };
 use image::DynamicImage;
@@ -72,26 +72,40 @@ impl FullExtractor {
 
 impl FeatureExtractor for FullExtractor {
     fn extract(&self, photo: &PhotoRef, thumb: &DynamicImage) -> Result<PhotoFeatures> {
-        let base = self.hashes.extract(photo, thumb)?;
-        let raw = compute_raw_scores(thumb, photo);
+        self.extract_detailed(photo, thumb, None)
+    }
 
+    /// CLIP, the aesthetic / composition scorers and face detection see the
+    /// thumbnail; global sharpness and the per-face signals use `detail`.
+    fn extract_detailed(
+        &self,
+        photo: &PhotoRef,
+        thumb: &DynamicImage,
+        detail: Option<&DynamicImage>,
+    ) -> Result<PhotoFeatures> {
+        let base = self.hashes.extract(photo, thumb)?;
+        let (raw, cells) = compute_raw_scores_detailed(thumb, detail, photo);
+
+        // Centre-crop embedding for grouping; full-frame view for the
+        // aesthetic head (see `ClipEmbeddings`).
         #[cfg(feature = "onnx")]
-        let clip_embed = if let Some(pool) = &self.clip {
-            Some(pool.with(|enc| enc.embed(thumb))?)
+        let (clip_embed, aesthetic_embed) = if let Some(pool) = &self.clip {
+            let e = pool.with(|enc| enc.embed_full_frame(thumb))?;
+            (Some(e.center), Some(e.full_frame))
         } else {
-            None
+            (None, None)
         };
         #[cfg(not(feature = "onnx"))]
-        let clip_embed: Option<Vec<f32>> = None;
+        let (clip_embed, aesthetic_embed): (Option<Vec<f32>>, Option<Vec<f32>>) = (None, None);
 
         // Learned LAION head when we have a CLIP embedding; the configured
         // (heuristic) scorer only when CLIP is off or failed to load.
-        let aesthetic = clip_embed
+        let aesthetic = aesthetic_embed
             .as_deref()
             .and_then(learned_aesthetic)
             .unwrap_or_else(|| self.aesthetic.score(thumb));
         let composition = self.composition.score(thumb);
-        let face = self.face.detect(thumb);
+        let face = self.face.detect_with_detail(thumb, detail);
 
         Ok(PhotoFeatures {
             photo_id: base.photo_id,
@@ -101,6 +115,7 @@ impl FeatureExtractor for FullExtractor {
             wb: Some(raw.wb),
             sharpness_raw: Some(raw.sharpness_raw),
             noise: Some(raw.noise),
+            sharp_cells: (!cells.is_empty()).then_some(cells),
             clip_embed,
             aesthetic: Some(aesthetic),
             composition: Some(composition),

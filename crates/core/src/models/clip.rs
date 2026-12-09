@@ -51,6 +51,79 @@ impl ClipEncoder {
     }
 }
 
+/// Embeddings of one image for the two jobs CLIP does here.
+#[derive(Debug, Clone)]
+pub struct ClipEmbeddings {
+    /// Centre-crop embedding — what Stage B's similarity thresholds were
+    /// calibrated on.
+    pub center: Vec<f32>,
+    /// Mean of the embeddings of crops spanning the whole frame (start,
+    /// centre, end of the long axis), re-normalized. Feeds the aesthetic
+    /// head: a centre crop drops a third of a 3:2 frame — often the part the
+    /// composition is about — and averaging three views cuts the score's
+    /// jitter between near-identical burst frames by about a quarter.
+    pub full_frame: Vec<f32>,
+}
+
+impl ClipEncoder {
+    /// [`Self::embed`] plus the full-frame view, in one batched inference.
+    /// Near-square images (where the crops would coincide) run once.
+    pub fn embed_full_frame(&mut self, img: &DynamicImage) -> Result<ClipEmbeddings> {
+        let crops = frame_crops(img, CLIP_INPUT_SIZE);
+        let n = crops.len();
+        let s = CLIP_INPUT_SIZE as usize;
+        let mut data: Vec<f32> = Vec::with_capacity(n * 3 * s * s);
+        for c in &crops {
+            data.extend_from_slice(preprocess_square(c).as_slice().expect("standard layout"));
+        }
+        let arr = Array4::from_shape_vec((n, 3, s, s), data).expect("shape matches data len");
+        let input = Tensor::from_array(arr)
+            .map_err(|e| Error::Config(format!("clip input tensor: {e}")))?;
+        let outputs = self
+            .session
+            .run(ort::inputs!["pixel_values" => input])
+            .map_err(|e| Error::Config(format!("clip inference: {e}")))?;
+        let (_shape, out) = outputs["image_embeds"]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| Error::Config(format!("clip output: {e}")))?;
+        if out.len() != n * CLIP_EMBED_DIM {
+            return Err(Error::Config(format!("clip returned {} values for {n} crops", out.len())));
+        }
+        let mut views: Vec<Vec<f32>> = out.chunks(CLIP_EMBED_DIM).map(|c| c.to_vec()).collect();
+        for v in views.iter_mut() {
+            l2_normalize(v);
+        }
+        let center = views[n / 2].clone();
+        let mut full_frame = vec![0.0f32; CLIP_EMBED_DIM];
+        for v in &views {
+            for (a, b) in full_frame.iter_mut().zip(v) {
+                *a += b;
+            }
+        }
+        l2_normalize(&mut full_frame);
+        Ok(ClipEmbeddings { center, full_frame })
+    }
+}
+
+/// Square crops covering the frame: resize the short edge to `size`, then
+/// take the start, centre and end of the long axis (just the centre for
+/// images within 10 % of square). The centre crop is always the middle one.
+fn frame_crops(img: &DynamicImage, size: u32) -> Vec<DynamicImage> {
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    if (w.max(h) as f32) < 1.1 * w.min(h) as f32 {
+        return vec![resize_center_crop(img, size)];
+    }
+    let scale = size as f32 / w.min(h) as f32;
+    let new_w = ((w as f32 * scale).round() as u32).max(size);
+    let new_h = ((h as f32 * scale).round() as u32).max(size);
+    let resized = img.resize_exact(new_w, new_h, image::imageops::FilterType::Lanczos3);
+    let (span_x, span_y) = (new_w - size, new_h - size);
+    [0u32, 1, 2]
+        .iter()
+        .map(|&k| resized.crop_imm(span_x * k / 2, span_y * k / 2, size, size))
+        .collect()
+}
+
 fn l2_normalize(v: &mut [f32]) {
     let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-8);
     for x in v.iter_mut() {
@@ -67,7 +140,12 @@ fn l2_normalize(v: &mut [f32]) {
 /// hoist). On a 224×224 input this is the difference between ~200µs and a
 /// handful of µs per photo.
 fn preprocess(img: &DynamicImage) -> Array4<f32> {
-    let resized = resize_center_crop(img, CLIP_INPUT_SIZE);
+    preprocess_square(&resize_center_crop(img, CLIP_INPUT_SIZE))
+}
+
+/// Normalize an already `CLIP_INPUT_SIZE`-square image into a [1, 3, H, W]
+/// tensor.
+fn preprocess_square(resized: &DynamicImage) -> Array4<f32> {
     let rgb = resized.to_rgb8();
     let mean = [0.48145466_f32, 0.4578275, 0.40821073];
     let std = [0.26862954_f32, 0.26130258, 0.27577711];
@@ -99,4 +177,37 @@ fn resize_center_crop(img: &DynamicImage, size: u32) -> DynamicImage {
     let crop_x = (new_w - size) / 2;
     let crop_y = (new_h - size) / 2;
     resized.crop_imm(crop_x, crop_y, size, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+
+    #[test]
+    fn frame_crops_span_the_long_axis_with_centre_in_the_middle() {
+        // 3:2 landscape, left third red, middle green, right third blue.
+        let img = DynamicImage::ImageRgb8(RgbImage::from_fn(300, 200, |x, _| match x {
+            0..=99 => Rgb([255, 0, 0]),
+            100..=199 => Rgb([0, 255, 0]),
+            _ => Rgb([0, 0, 255]),
+        }));
+        let crops = frame_crops(&img, 224);
+        assert_eq!(crops.len(), 3);
+        let px = |c: &DynamicImage, x: u32| c.to_rgb8().get_pixel(x, 112).0;
+        assert_eq!(px(&crops[0], 2), [255, 0, 0]);
+        assert_eq!(px(&crops[2], 221), [0, 0, 255]);
+        let centre = resize_center_crop(&img, 224).to_rgb8();
+        assert_eq!(crops[1].to_rgb8().as_raw(), centre.as_raw());
+    }
+
+    #[test]
+    fn near_square_images_use_one_crop() {
+        let img = DynamicImage::ImageRgb8(RgbImage::new(210, 200));
+        assert_eq!(frame_crops(&img, 224).len(), 1);
+        let tall = DynamicImage::ImageRgb8(RgbImage::new(200, 400));
+        let crops = frame_crops(&tall, 224);
+        assert_eq!(crops.len(), 3);
+        assert!(crops.iter().all(|c| c.width() == 224 && c.height() == 224));
+    }
 }

@@ -1,7 +1,7 @@
 use photo_pick_core::group::CompositionGroup;
 use photo_pick_core::ingest::{ImageFormat, PhotoId, PhotoRef, RawKind};
 use photo_pick_core::pipeline::{PipelineReport, ProgressSink, Stage};
-use photo_pick_core::scoring::{CompositionPick, FinalScore};
+use photo_pick_core::scoring::{BurstRanking, CompositionPick, FinalScore};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -575,6 +575,26 @@ struct PersistedCompositionGroup {
     id: String,
     member_ids: Vec<String>,
     picks: Vec<PersistedPick>,
+    /// Absent in reports written before bursts were attached to groups:
+    /// those runs show no burst rejects until rescanned.
+    #[serde(default)]
+    bursts: Vec<PersistedBurst>,
+}
+
+#[derive(Deserialize)]
+struct PersistedBurst {
+    id: String,
+    kept: usize,
+    photos: Vec<PersistedBurstPhoto>,
+}
+
+#[derive(Deserialize)]
+struct PersistedBurstPhoto {
+    id: String,
+    path: PathBuf,
+    #[serde(default)]
+    sha256_short: Option<String>,
+    final_score: FinalScore,
 }
 
 #[derive(Deserialize)]
@@ -623,6 +643,24 @@ impl PersistedReport {
                     PersistedVerdict::Unscored => {}
                 }
             }
+            let mut bursts = Vec::with_capacity(g.bursts.len());
+            for b in g.bursts {
+                let Ok(burst_uuid) = Uuid::from_str(&b.id) else { continue };
+                let mut ranked = Vec::with_capacity(b.photos.len());
+                for p in b.photos {
+                    let Ok(uuid) = Uuid::from_str(&p.id) else { continue };
+                    let pid = PhotoId(uuid);
+                    photos
+                        .entry(pid)
+                        .or_insert_with(|| minimal_photo_ref(pid, &p.path, p.sha256_short.as_deref()));
+                    ranked.push((pid, p.final_score));
+                }
+                bursts.push(BurstRanking {
+                    burst_id: photo_pick_core::group::GroupId(burst_uuid),
+                    kept: b.kept.min(ranked.len()),
+                    ranked,
+                });
+            }
             picks.push(CompositionPick {
                 group: CompositionGroup {
                     id: photo_pick_core::group::GroupId(group_uuid),
@@ -630,6 +668,7 @@ impl PersistedReport {
                 },
                 kept,
                 rejected,
+                bursts,
             });
         }
         for g in self.stage_a_groups {

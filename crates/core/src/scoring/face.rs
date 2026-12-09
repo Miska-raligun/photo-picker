@@ -56,6 +56,13 @@ impl FaceInfo {
 
 pub trait FaceDetector: Send + Sync {
     fn detect(&self, thumb: &DynamicImage) -> FaceInfo;
+
+    /// Like [`Self::detect`], with a larger `detail` image of the same frame
+    /// for the per-face signals (eye state, face sharpness) that small faces
+    /// don't resolve at thumbnail size. Boxes stay relative to the frame.
+    fn detect_with_detail(&self, thumb: &DynamicImage, _detail: Option<&DynamicImage>) -> FaceInfo {
+        self.detect(thumb)
+    }
 }
 
 /// Placeholder that detects no faces. Pipeline treats every photo as a

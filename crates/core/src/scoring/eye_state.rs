@@ -57,17 +57,42 @@ impl EyeGeometry {
         if !interocular.is_finite() || interocular < MIN_INTEROCULAR_PX {
             return None;
         }
-        let mid = ((right_eye.0 + left_eye.0) / 2.0, (right_eye.1 + left_eye.1) / 2.0);
-        // Signed offset of the nose from the midpoint, projected on the eye line.
-        let along = ((nose.0 - mid.0) * dx + (nose.1 - mid.1) * dy) / (interocular * interocular);
         Some(Self {
             right_eye,
             left_eye,
             interocular,
             angle: dy.atan2(dx),
-            profile: along.abs() > PROFILE_OFFSET_RATIO,
+            profile: is_profile(right_eye, left_eye, nose),
         })
     }
+
+    /// The same geometry in an image `factor` times larger (e.g. the detail
+    /// image), re-checked against [`MIN_INTEROCULAR_PX`] at that size.
+    pub fn scaled(&self, factor: f32) -> Option<Self> {
+        let s = |(x, y): (f32, f32)| (x * factor, y * factor);
+        let interocular = self.interocular * factor;
+        (interocular.is_finite() && interocular >= MIN_INTEROCULAR_PX).then(|| Self {
+            right_eye: s(self.right_eye),
+            left_eye: s(self.left_eye),
+            interocular,
+            ..*self
+        })
+    }
+}
+
+/// Whether the head is turned far enough (nose keypoint well off the eyes'
+/// midpoint along the eye line) that the far side of the face is
+/// foreshortened. Scale-free, so it works at any eye distance.
+pub fn is_profile(right_eye: (f32, f32), left_eye: (f32, f32), nose: (f32, f32)) -> bool {
+    let (dx, dy) = (left_eye.0 - right_eye.0, left_eye.1 - right_eye.1);
+    let d2 = dx * dx + dy * dy;
+    if d2.is_nan() || d2 <= 1e-6 {
+        return false;
+    }
+    let mid = ((right_eye.0 + left_eye.0) / 2.0, (right_eye.1 + left_eye.1) / 2.0);
+    // Signed offset of the nose from the midpoint, projected on the eye line.
+    let along = ((nose.0 - mid.0) * dx + (nose.1 - mid.1) * dy) / d2;
+    along.abs() > PROFILE_OFFSET_RATIO
 }
 
 /// Fold per-eye open probabilities into one value for the face.
@@ -86,7 +111,10 @@ pub fn combine_eyes(right: f32, left: f32, profile: bool) -> f32 {
 /// The patch is rotated by `angle` so a tilted head still yields a level eye,
 /// and is `width` pixels wide in the source with the classifier's 24:40
 /// aspect. Bilinear sampling with edge clamping, so eyes near the frame
-/// border degrade gracefully instead of failing.
+/// border degrade gracefully instead of failing. Crops wider than the
+/// classifier input (large faces, or eyes taken from the detail image) are
+/// supersampled — each output pixel averages a grid of bilinear taps — so
+/// lashes and specular highlights don't alias into noise.
 pub fn sample_eye_patch(
     rgb: &RgbImage,
     center: (f32, f32),
@@ -99,16 +127,29 @@ pub fn sample_eye_patch(
     let plane = EYE_INPUT_H * EYE_INPUT_W;
     let base = out.len();
     out.resize(base + 3 * plane, 0.0);
+    // Taps per output pixel along each axis: one source pixel apart.
+    let taps = (width / EYE_INPUT_W as f32).ceil().clamp(1.0, 6.0) as usize;
+    let inv = 1.0 / (taps * taps) as f32;
     for j in 0..EYE_INPUT_H {
-        let v = ((j as f32 + 0.5) / EYE_INPUT_H as f32 - 0.5) * height;
         for i in 0..EYE_INPUT_W {
-            let u = ((i as f32 + 0.5) / EYE_INPUT_W as f32 - 0.5) * width;
-            let x = center.0 + u * cos - v * sin;
-            let y = center.1 + u * sin + v * cos;
-            let px = bilinear(rgb, x, y);
+            let mut acc = [0.0f32; 3];
+            for tj in 0..taps {
+                let fj = (j as f32 + (tj as f32 + 0.5) / taps as f32) / EYE_INPUT_H as f32;
+                let v = (fj - 0.5) * height;
+                for ti in 0..taps {
+                    let fi = (i as f32 + (ti as f32 + 0.5) / taps as f32) / EYE_INPUT_W as f32;
+                    let u = (fi - 0.5) * width;
+                    let x = center.0 + u * cos - v * sin;
+                    let y = center.1 + u * sin + v * cos;
+                    let px = bilinear(rgb, x, y);
+                    for k in 0..3 {
+                        acc[k] += px[k];
+                    }
+                }
+            }
             let idx = j * EYE_INPUT_W + i;
-            for (c, value) in px.iter().enumerate() {
-                out[base + c * plane + idx] = value / 255.0;
+            for (c, value) in acc.iter().enumerate() {
+                out[base + c * plane + idx] = value * inv / 255.0;
             }
         }
     }
@@ -199,6 +240,33 @@ mod tests {
         let turned =
             EyeGeometry::from_keypoints((100.0, 100.0), (160.0, 100.0), (156.0, 130.0)).unwrap();
         assert!(turned.profile);
+    }
+
+    #[test]
+    fn wide_crops_are_supersampled() {
+        // 1-px vertical stripes: a 200 px crop squeezed to 40 columns would
+        // alias to near-black/white with single taps; averaging lands mid-gray.
+        let img = RgbImage::from_fn(400, 200, |x, _| {
+            if x % 2 == 0 { Rgb([0, 0, 0]) } else { Rgb([255, 255, 255]) }
+        });
+        let mut out = Vec::new();
+        sample_eye_patch(&img, (200.0, 100.0), 200.0, 0.0, &mut out);
+        let plane = EYE_INPUT_H * EYE_INPUT_W;
+        for v in &out[..plane] {
+            assert!((v - 0.5).abs() < 0.15, "stripe average {v}");
+        }
+    }
+
+    #[test]
+    fn scaled_geometry_keeps_shape_and_rechecks_size() {
+        let g = EyeGeometry::from_keypoints((100.0, 100.0), (160.0, 100.0), (130.0, 130.0)).unwrap();
+        let big = g.scaled(2.5).unwrap();
+        assert!((big.interocular - 150.0).abs() < 1e-3);
+        assert_eq!(big.right_eye, (250.0, 250.0));
+        assert_eq!(big.profile, g.profile);
+        assert!(g.scaled(0.1).is_none());
+        assert!(is_profile((100.0, 100.0), (160.0, 100.0), (156.0, 130.0)));
+        assert!(!is_profile((1.0, 1.0), (1.0, 1.0), (5.0, 5.0)));
     }
 
     #[test]

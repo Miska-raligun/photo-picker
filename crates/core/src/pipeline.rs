@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::features::{FeatureExtractor, FullExtractor, PhotoFeatures};
 use crate::group::{cluster_stage_a, cluster_stage_b, CompositionGroup, Group, StageAParams, StageBParams};
 use crate::ingest::{
-    decode_thumbnail_for, scan_files_with_skips, FsScanner, PhotoId, PhotoRef, PhotoSource,
+    decode_for_analysis, scan_files_with_skips, FsScanner, PhotoId, PhotoRef, PhotoSource, DETAIL_LONG_EDGE,
     SkipStage, SkippedPhoto, ThumbnailSpec,
 };
 use crate::models::ExecutionProvider;
@@ -16,10 +16,8 @@ use crate::output::{
     DEFAULT_THUMB_LONG_EDGE, DEFAULT_THUMB_QUALITY,
 };
 use crate::scoring::{
-    learned_aesthetic, select_top_k_per_composition, select_top_k_per_group, CompositionPick,
-    K2Policy,
-    SelectedGroup,
-    TechWeights,
+    attach_bursts, learned_aesthetic, select_top_k_per_composition, select_top_k_per_group,
+    CompositionPick, K2Policy, ScoringWeights, SelectedGroup, TechWeights,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -75,6 +73,10 @@ pub struct PipelineConfig {
     /// keep just one; capped at 5 per group).
     pub k2: Option<usize>,
     pub tech_weights: TechWeights,
+    /// Final-score weights for the burst (K1) and composition (K2) contests.
+    /// Defaults to the built-in set; the server swaps in weights learned from
+    /// the user's own keep/drop decisions when asked to.
+    pub scoring_weights: ScoringWeights,
     pub link_mode: LinkMode,
     pub thumbnail: ThumbnailSpec,
     pub dry_run: bool,
@@ -157,6 +159,7 @@ impl PipelineConfig {
             k1: 3,
             k2: None,
             tech_weights: TechWeights::default(),
+            scoring_weights: ScoringWeights::default(),
             link_mode: LinkMode::Hardlink,
             thumbnail: ThumbnailSpec::default(),
             dry_run: false,
@@ -178,6 +181,27 @@ pub fn normalize_k2(k2: Option<usize>) -> Option<usize> {
         Some(0) | None => None,
         Some(k) => Some(k),
     }
+}
+
+/// Sort key that puts groups in shoot order: earliest capture time among the
+/// photos, then the earliest path (photos without EXIF time sort after timed
+/// ones, by name).
+fn shoot_order_key(
+    ids: impl Iterator<Item = PhotoId>,
+    photos: &HashMap<PhotoId, PhotoRef>,
+) -> (bool, Option<chrono::DateTime<chrono::Utc>>, Option<PathBuf>) {
+    let mut t: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut path: Option<PathBuf> = None;
+    for id in ids {
+        let Some(p) = photos.get(&id) else { continue };
+        if let Some(c) = p.captured_at {
+            t = Some(t.map_or(c, |cur| cur.min(c)));
+        }
+        if path.as_ref().map_or(true, |cur| &p.path < cur) {
+            path = Some(p.path.clone());
+        }
+    }
+    (t.is_none(), t, path)
 }
 
 pub struct Pipeline {
@@ -365,7 +389,9 @@ impl Pipeline {
                     if cancel.load(Ordering::Relaxed) {
                         return Extracted::Cancelled;
                     }
-                    let thumb = match decode_thumbnail_for(p, self.cfg.thumbnail) {
+                    // The detail image (long edge DETAIL_LONG_EDGE) exists
+                    // only for this photo's extraction and is dropped with it.
+                    let (thumb, detail) = match decode_for_analysis(p, self.cfg.thumbnail, DETAIL_LONG_EDGE) {
                         Ok(t) => t,
                         Err(err) => {
                             tracing::warn!(path = %p.path.display(), %err, "skipping (decode failed)");
@@ -376,7 +402,7 @@ impl Pipeline {
                             ));
                         }
                     };
-                    let feat = match extractor.extract(p, &thumb) {
+                    let feat = match extractor.extract_detailed(p, &thumb, detail.as_ref()) {
                         Ok(f) => f,
                         Err(err) => {
                             tracing::warn!(path = %p.path.display(), %err, "skipping (feature failed)");
@@ -501,10 +527,22 @@ impl Pipeline {
         check()?;
         tracing::info!(group_count = groups.len(), "stage A complete");
 
-        // 4. Per-group top-K1 tech-score selection
+        let photos_by_id: HashMap<PhotoId, PhotoRef> =
+            photos.iter().cloned().map(|p| (p.id, p)).collect();
+
+        // 4. Per-burst top-K1 selection (burst-profile final score)
         progress.on_stage(Stage::Score, 0);
-        let stage_a_picks: Vec<SelectedGroup> =
-            select_top_k_per_group(&groups, &features, self.cfg.k1, &self.cfg.tech_weights);
+        let scoring_weights = self.cfg.scoring_weights.sanitized();
+        let mut stage_a_picks: Vec<SelectedGroup> = select_top_k_per_group(
+            &groups,
+            &features,
+            self.cfg.k1,
+            &self.cfg.tech_weights,
+            &scoring_weights,
+        );
+        // Shoot order, so reports and the review UI walk the day as it was shot.
+        stage_a_picks
+            .sort_by_cached_key(|sg| shoot_order_key(sg.group.photo_ids.iter().copied(), &photos_by_id));
         let k1_kept: usize = stage_a_picks.iter().map(|s| s.kept.len()).sum();
         let k1_rejected: usize = stage_a_picks.iter().map(|s| s.rejected.len()).sum();
         progress.on_finish(Stage::Score);
@@ -538,11 +576,18 @@ impl Pipeline {
                 Some(k) => K2Policy::Fixed(k),
                 None => K2Policy::Auto,
             };
+            let burst_of: HashMap<PhotoId, usize> = stage_a_picks
+                .iter()
+                .enumerate()
+                .flat_map(|(i, sg)| sg.group.photo_ids.iter().map(move |pid| (*pid, i)))
+                .collect();
             let cp = select_top_k_per_composition(
                 &stage_b_groups,
                 &features,
                 policy,
                 &self.cfg.tech_weights,
+                &scoring_weights,
+                &burst_of,
             );
             let kept_total: usize = cp.iter().map(|p| p.kept.len()).sum();
             progress.on_finish(Stage::FinalSelect);
@@ -551,12 +596,16 @@ impl Pipeline {
         } else {
             vec![]
         };
+        // Every burst's Stage A rejects join the group of the frame that beat
+        // them (bursts without a composition group become one), so the review
+        // UI shows — and Apply drops — exactly what the plan rejects.
+        let mut composition_picks = attach_bursts(composition_picks, &stage_a_picks);
+        composition_picks
+            .sort_by_cached_key(|cp| shoot_order_key(cp.all_photo_ids(), &photos_by_id));
 
         check()?;
 
         // 7. Build the output plan, materialize, report
-        let photos_by_id: HashMap<PhotoId, PhotoRef> =
-            photos.iter().cloned().map(|p| (p.id, p)).collect();
 
         let plan = plan_output(&photos_by_id, &stage_a_picks, &composition_picks);
         let final_picked_ids: HashSet<PhotoId> = plan.picked.iter().map(|(p, _)| *p).collect();

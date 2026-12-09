@@ -415,9 +415,14 @@ async fn export_rates_by_aesthetic_score_against_the_whole_run() {
                     composition: 0.5,
                     face_bonus: 0.0,
                     value: *aes,
+                    weights: None,
+                    profile: Default::default(),
+                    faces: 0,
+                    closed_eyes: 0,
                 },
             )],
             rejected: vec![],
+            bursts: vec![],
         })
         .collect();
 

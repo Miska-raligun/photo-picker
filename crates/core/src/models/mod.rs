@@ -20,7 +20,7 @@ pub mod registry;
 
 pub use cache::{ensure_model, ModelDescriptor};
 #[cfg(feature = "onnx")]
-pub use clip::{ClipEncoder, CLIP_EMBED_DIM};
+pub use clip::{ClipEmbeddings, ClipEncoder, CLIP_EMBED_DIM};
 #[cfg(feature = "onnx")]
 pub use pool::{default_size as default_pool_size, SessionPool};
 pub use registry::{available_providers, ExecutionProvider};
