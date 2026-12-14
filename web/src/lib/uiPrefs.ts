@@ -42,19 +42,24 @@ export function saveCardSize(size: CardSize): void {
 const REVIEW_QUEUE_KEY = "photo-pick.reviewQueue";
 
 export interface ReviewQueuePrefs {
-  filter: "all" | "needs" | "unreviewed" | "multi";
+  filter: "all" | "needs" | "unreviewed" | "multi" | "single";
   sort: "time" | "priority";
+  /// Tile size on the group overview.
+  tile: CardSize;
 }
 
 /// The review page's queue filter and order, remembered across runs.
 export function loadReviewQueue(): ReviewQueuePrefs {
-  const fallback: ReviewQueuePrefs = { filter: "unreviewed", sort: "time" };
+  const fallback: ReviewQueuePrefs = { filter: "unreviewed", sort: "time", tile: "s" };
   try {
     const v = JSON.parse(localStorage.getItem(REVIEW_QUEUE_KEY) ?? "null");
     if (!v || typeof v !== "object") return fallback;
-    const filter = ["all", "needs", "unreviewed", "multi"].includes(v.filter) ? v.filter : fallback.filter;
+    const filter = ["all", "needs", "unreviewed", "multi", "single"].includes(v.filter)
+      ? v.filter
+      : fallback.filter;
     const sort = v.sort === "priority" || v.sort === "time" ? v.sort : fallback.sort;
-    return { filter, sort };
+    const tile = ["s", "m", "l"].includes(v.tile) ? v.tile : fallback.tile;
+    return { filter, sort, tile };
   } catch {
     return fallback;
   }

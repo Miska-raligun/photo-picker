@@ -40,6 +40,20 @@ export function ShortcutsDialog({
       ],
     },
     {
+      title: m.shortcuts.groupOverview,
+      items: [
+        ["← → ↑ ↓", m.shortcuts.ovMove],
+        ["Enter", m.shortcuts.ovOpen],
+        ["P / X / U", m.shortcuts.ovMark],
+        ["Space", m.shortcuts.ovSpace],
+        ["Z", m.shortcuts.ovView],
+        ["Ctrl/⌘ + A", m.shortcuts.ovSelect],
+        ["Shift / Ctrl/⌘ + Click", m.shortcuts.ovClick],
+        ["G", m.shortcuts.ovLast],
+        ["Esc", m.shortcuts.ovEsc],
+      ],
+    },
+    {
       title: m.shortcuts.groupLightbox,
       items: [
         ["← / →", m.shortcuts.lbArrows],

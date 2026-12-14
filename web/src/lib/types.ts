@@ -138,6 +138,9 @@ export interface RunRecord {
   html_report: string | null;
   composition_picks?: CompositionPickView[];
   explanations: Record<number, ExplanationRecord>;
+  /** Photos of the run no longer on disk (deleted here or elsewhere); they're
+   *  left out of `composition_picks`. Absent on older servers. */
+  deleted_count?: number;
 }
 
 export interface AiRankEntry {

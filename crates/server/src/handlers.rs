@@ -14,7 +14,7 @@ use photo_pick_core::vlm::{
     VlmRequest,
 };
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
@@ -737,6 +737,9 @@ pub async fn get_run(
     // Restore picks/photos from disk if this is a run loaded from the index
     // on startup (stub with empty composition_picks). No-op once hydrated.
     state.ensure_rehydrated(&id).await;
+    // Files already deleted (by an apply, or outside the app) drop out of
+    // the groups, so they're neither offered for review nor deleted again.
+    let gone = state.missing_photos(&id).await;
     let guard = state.runs.lock().await;
     let Some(rec) = guard.get(&id) else {
         return (StatusCode::NOT_FOUND, "run not found").into_response();
@@ -748,9 +751,10 @@ pub async fn get_run(
         .composition_picks
         .iter()
         .enumerate()
-        .map(|(idx, cp)| pick_view(rec, idx, cp))
+        .map(|(idx, cp)| pick_view(rec, idx, cp, &gone))
         .collect();
     resp["composition_picks"] = serde_json::Value::Array(picks_view);
+    resp["deleted_count"] = serde_json::json!(gone.len());
 
     Json(resp).into_response()
 }
@@ -1011,7 +1015,15 @@ fn decision_margin(cp: &CompositionPick) -> Option<f32> {
 
 /// Review-facing JSON for one composition group: kept / rejected members,
 /// the Stage A rejects of its bursts, and hints for "what needs a human".
-fn pick_view(rec: &RunRecord, idx: usize, cp: &CompositionPick) -> serde_json::Value {
+/// One composition group as the UI sees it. Photos in `gone` (no longer on
+/// disk) are left out; the group itself stays, possibly empty, so group
+/// indices stay stable for routes and cached explanations.
+fn pick_view(
+    rec: &RunRecord,
+    idx: usize,
+    cp: &CompositionPick,
+    gone: &HashSet<photo_pick_core::ingest::PhotoId>,
+) -> serde_json::Value {
     let scene = cp
         .kept
         .first()
@@ -1035,12 +1047,16 @@ fn pick_view(rec: &RunRecord, idx: usize, cp: &CompositionPick) -> serde_json::V
         }
         v
     };
-    let kept: Vec<_> = cp.kept.iter().map(|(pid, fs)| with_burst(pid, *fs)).collect();
-    let rejected: Vec<_> = cp.rejected.iter().map(|(pid, fs)| with_burst(pid, *fs)).collect();
+    let live = |(pid, _): &&(photo_pick_core::ingest::PhotoId, photo_pick_core::scoring::FinalScore)| {
+        !gone.contains(pid)
+    };
+    let kept: Vec<_> = cp.kept.iter().filter(live).map(|(pid, fs)| with_burst(pid, *fs)).collect();
+    let rejected: Vec<_> =
+        cp.rejected.iter().filter(live).map(|(pid, fs)| with_burst(pid, *fs)).collect();
     let burst_rejected: Vec<_> =
-        cp.burst_rejected().map(|(pid, fs)| with_burst(pid, *fs)).collect();
+        cp.burst_rejected().filter(live).map(|(pid, fs)| with_burst(pid, *fs)).collect();
     let total = kept.len() + rejected.len() + burst_rejected.len();
-    let closed_eyes_kept = cp.kept.iter().any(|(_, fs)| fs.closed_eyes > 0);
+    let closed_eyes_kept = cp.kept.iter().filter(live).any(|(_, fs)| fs.closed_eyes > 0);
     serde_json::json!({
         "index": idx,
         "id": cp.group.id.0.to_string(),

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Loader2, ShieldAlert, Trash2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -21,13 +21,15 @@ interface Props {
   picks: CompositionPickView[];
   decisions: Decisions;
   sourceRoot: string;
-  /// Called after a successful apply. Receives the server response so the
-  /// caller can clear overrides on the photo ids that were actually deleted
-  /// (and leave the rest alone for retry).
-  onDone: (result: ApplyResult) => void;
+  /// Photos of the run already gone from disk (the server leaves them out of
+  /// `picks`), from an earlier apply or deleted elsewhere.
+  deletedCount: number;
+  /// Called after a successful apply with the server response; resolves once
+  /// the run has been re-read, so the bar shows only what's left to delete.
+  onDone: (result: ApplyResult) => void | Promise<void>;
 }
 
-export function ApplyBar({ runId, picks, decisions, sourceRoot, onDone }: Props) {
+export function ApplyBar({ runId, picks, decisions, sourceRoot, deletedCount, onDone }: Props) {
   const m = useM();
   // Final delete set across all groups (burst rejects included), folding in
   // the user's decisions.
@@ -49,7 +51,6 @@ export function ApplyBar({ runId, picks, decisions, sourceRoot, onDone }: Props)
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [mode, setMode] = useState<"trash" | "delete">("trash");
   const [submitting, setSubmitting] = useState(false);
-  const [done, setDone] = useState(false);
   // Server-side dry-run preflight: resolves every path + applies the
   // symlink-escape / missing-file safety check before any destructive call.
   // Lets the dialog show "5 of 8 will be deleted; 3 failed safety check" and
@@ -121,9 +122,8 @@ export function ApplyBar({ runId, picks, decisions, sourceRoot, onDone }: Props)
           action,
         });
       }
-      setDone(true);
       setConfirmOpen(false);
-      onDone(r);
+      await onDone(r);
     } catch (e) {
       toast.error(m.applyBar.toastApplyFailed, {
         description: e instanceof Error ? e.message : String(e),
@@ -135,31 +135,41 @@ export function ApplyBar({ runId, picks, decisions, sourceRoot, onDone }: Props)
 
   return (
     <>
-      <div className="rounded-lg border border-primary/30 bg-accent px-4 py-3 flex items-center gap-3 flex-wrap">
-        <AlertTriangle className="h-4 w-4 text-primary shrink-0" />
-        <div className="text-sm flex-1 min-w-0">
-          {m.applyBar.willDelete}{" "}
-          <strong className="text-accent-foreground">{toDelete.length}</strong>{" "}
-          {toDelete.length === 1
-            ? m.applyBar.rejectedFile
-            : m.applyBar.rejectedFiles}{" "}
-          {m.applyBar.fromSource}
-          {overrideCount > 0 && (
-            <span className="text-muted-foreground">
-              {" "}
-              ({overrideCount} {m.applyBar.keptByOverride})
-            </span>
-          )}
+      {toDelete.length === 0 && deletedCount > 0 ? (
+        <div className="rounded-lg border px-4 py-3 flex items-center gap-3 text-sm text-muted-foreground">
+          <CheckCircle2 className="h-4 w-4 text-[var(--success)] shrink-0" />
+          {m.applyBar.nothingLeft(deletedCount)}
         </div>
-        <Button
-          variant="default"
-          onClick={() => setConfirmOpen(true)}
-          disabled={toDelete.length === 0 || done}
-        >
-          <Trash2 className="h-4 w-4" />
-          {done ? m.applyBar.applied : m.applyBar.applyN(toDelete.length)}
-        </Button>
-      </div>
+      ) : (
+        <div className="rounded-lg border border-primary/30 bg-accent px-4 py-3 flex items-center gap-3 flex-wrap">
+          <AlertTriangle className="h-4 w-4 text-primary shrink-0" />
+          <div className="text-sm flex-1 min-w-0">
+            {m.applyBar.willDelete}{" "}
+            <strong className="text-accent-foreground">{toDelete.length}</strong>{" "}
+            {toDelete.length === 1
+              ? m.applyBar.rejectedFile
+              : m.applyBar.rejectedFiles}{" "}
+            {m.applyBar.fromSource}
+            {overrideCount > 0 && (
+              <span className="text-muted-foreground">
+                {" "}
+                ({overrideCount} {m.applyBar.keptByOverride})
+              </span>
+            )}
+            {deletedCount > 0 && (
+              <span className="text-muted-foreground"> · {m.applyBar.alreadyGone(deletedCount)}</span>
+            )}
+          </div>
+          <Button
+            variant="default"
+            onClick={() => setConfirmOpen(true)}
+            disabled={toDelete.length === 0 || submitting}
+          >
+            <Trash2 className="h-4 w-4" />
+            {m.applyBar.applyN(toDelete.length)}
+          </Button>
+        </div>
+      )}
 
       <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <DialogContent className="max-w-lg">
