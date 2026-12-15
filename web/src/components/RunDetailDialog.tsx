@@ -18,6 +18,7 @@ import {
   ListChecks,
   Copy,
   Loader2,
+  Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
@@ -70,7 +71,7 @@ interface Props {
   tags: Map<string, PhotoTag>;
   /// Open the review page at a group (array index), or at the overview.
   onOpenReview: (pickIndex: number | null) => void;
-  onApplyDone: (result: ApplyResult) => void;
+  onApplyDone: (result: ApplyResult) => void | Promise<void>;
 }
 
 export function RunDetailDialog({
@@ -88,6 +89,10 @@ export function RunDetailDialog({
   if (!run) return null;
   const report = run.report;
   const picks = run.composition_picks ?? [];
+  // Groups whose photos have all been deleted keep their slot in `picks`
+  // (indices are stable) but have nothing left to show.
+  const livePicks = picks.filter((p) => groupSize(p) > 0);
+  const deletedCount = run.deleted_count ?? 0;
   const contested = picks.filter((p) => groupSize(p) >= 2);
   const reviewedCount = contested.filter((p) => isReviewed(p, decisions)).length;
   const isRunning = run.status.state === "running";
@@ -145,6 +150,9 @@ export function RunDetailDialog({
                 label={m.runCard.statRejected}
                 value={report.rejected_count}
               />
+              {deletedCount > 0 && (
+                <StatPill icon={Trash2} label={m.runCard.statDeleted} value={deletedCount} />
+              )}
               {(report.skipped_count ?? 0) > 0 && (
                 <StatPill
                   icon={AlertTriangle}
@@ -192,7 +200,7 @@ export function RunDetailDialog({
               </div>
               <VirtualGroupStrip
                 runId={run.id}
-                picks={picks}
+                picks={livePicks}
                 decisions={decisions}
                 onOpenGroup={(idx) => onOpenReview(idx)}
               />
@@ -240,6 +248,7 @@ export function RunDetailDialog({
               picks={picks}
               decisions={decisions}
               sourceRoot={run.root}
+              deletedCount={deletedCount}
               onDone={onApplyDone}
             />
           )}
@@ -373,7 +382,7 @@ function VirtualGroupStrip({
                 runId={runId}
                 pick={p}
                 decisions={decisions}
-                onClick={() => onOpenGroup(vi.index)}
+                onClick={() => onOpenGroup(p.index)}
               />
             </div>
           );

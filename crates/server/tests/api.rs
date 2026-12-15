@@ -914,3 +914,78 @@ async fn explain_sends_burst_rejects_and_maps_the_json_ranking_to_photos() {
     assert_eq!(body["keep"], serde_json::json!([c.0.to_string()]));
     assert_eq!(body["summary"], "3 wins");
 }
+
+#[tokio::test]
+async fn run_detail_leaves_out_photos_no_longer_on_disk() {
+    use photo_pick_core::group::{CompositionGroup, GroupId};
+    use photo_pick_core::scoring::CompositionPick;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("shoot");
+    std::fs::create_dir_all(&root).unwrap();
+    let photos: Vec<_> = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+        .iter()
+        .map(|n| {
+            let path = root.join(n);
+            std::fs::write(&path, b"jpg").unwrap();
+            photo_ref(path)
+        })
+        .collect();
+    let [a, b, c, d] = [photos[0].0, photos[1].0, photos[2].0, photos[3].0];
+    let picks = vec![
+        CompositionPick {
+            group: CompositionGroup { id: GroupId::new(), photo_ids: vec![a, b, c] },
+            kept: vec![(a, score(0.9))],
+            rejected: vec![(b, score(0.6)), (c, score(0.3))],
+            bursts: vec![],
+        },
+        CompositionPick {
+            group: CompositionGroup { id: GroupId::new(), photo_ids: vec![d] },
+            kept: vec![(d, score(0.8))],
+            rejected: vec![],
+            bursts: vec![],
+        },
+    ];
+    let state = test_state(tmp.path());
+    let run_id = insert_run(&state, root.clone(), tmp.path().join("out"), photos.clone()).await;
+    state.runs.lock().await.get_mut(&run_id).unwrap().composition_picks = picks;
+    let app = router(state);
+    let uri = format!("/api/runs/{run_id}");
+
+    let (_, run) = send_json(&app, "GET", &uri, None).await;
+    assert_eq!(run["deleted_count"], 0);
+    assert_eq!(run["composition_picks"][0]["rejected"].as_array().unwrap().len(), 2);
+
+    // Deleting through apply and outside the app both count.
+    let (st, res) = post_json(
+        &app,
+        &format!("/api/runs/{run_id}/apply"),
+        serde_json::json!({ "delete_ids": [b.0.to_string()], "use_trash": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["deleted"], 1);
+    std::fs::remove_file(root.join("d.jpg")).unwrap();
+
+    let (_, run) = send_json(&app, "GET", &uri, None).await;
+    assert_eq!(run["deleted_count"], 2);
+    let g0 = &run["composition_picks"][0];
+    let rejected: Vec<_> = g0["rejected"].as_array().unwrap().iter().map(|p| p["photo_id"].clone()).collect();
+    assert_eq!(rejected, vec![serde_json::json!(c.0.to_string())]);
+    assert_eq!(g0["review"]["total"], 2);
+    // The emptied group keeps its place, so later group indices don't shift.
+    let g1 = &run["composition_picks"][1];
+    assert_eq!(g1["index"], 1);
+    assert_eq!(g1["kept"].as_array().unwrap().len(), 0);
+
+    // A file put back (restored from the trash) is back in its group.
+    std::fs::write(root.join("d.jpg"), b"jpg").unwrap();
+    let (_, run) = send_json(&app, "GET", &uri, None).await;
+    assert_eq!(run["deleted_count"], 1);
+    assert_eq!(run["composition_picks"][1]["kept"].as_array().unwrap().len(), 1);
+
+    // An unreachable folder (unmounted drive) isn't "everything deleted".
+    std::fs::rename(&root, tmp.path().join("elsewhere")).unwrap();
+    let (_, run) = send_json(&app, "GET", &uri, None).await;
+    assert_eq!(run["deleted_count"], 0);
+    assert_eq!(run["composition_picks"][0]["rejected"].as_array().unwrap().len(), 2);
+}

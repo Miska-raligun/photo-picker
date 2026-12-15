@@ -3,7 +3,7 @@ use photo_pick_core::ingest::{ImageFormat, PhotoId, PhotoRef, RawKind};
 use photo_pick_core::pipeline::{PipelineReport, ProgressSink, Stage};
 use photo_pick_core::scoring::{BurstRanking, CompositionPick, FinalScore};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as SyncMutex};
 use tokio::sync::{broadcast, Mutex, Semaphore};
@@ -519,6 +519,41 @@ impl AppState {
                 rec.photos = photos;
             }
         }
+    }
+
+    /// Photos of the run whose source file is no longer on disk: deleted
+    /// through `apply` (this run's or another run's over the same folder) or
+    /// outside the app. Checked afresh on every call, so a file restored
+    /// from the trash comes back.
+    ///
+    /// Returns nothing when the run's folder itself is unreachable (an
+    /// unmounted drive), rather than reporting every photo as deleted.
+    pub async fn missing_photos(&self, run_id: &str) -> HashSet<PhotoId> {
+        let (root, paths): (PathBuf, Vec<(PhotoId, PathBuf)>) = {
+            let runs = self.runs.lock().await;
+            let Some(rec) = runs.get(run_id) else { return HashSet::new() };
+            if rec.photos.is_empty() {
+                return HashSet::new();
+            }
+            (
+                rec.root.clone(),
+                rec.photos.iter().map(|(id, p)| (*id, p.path.clone())).collect(),
+            )
+        };
+        tokio::task::spawn_blocking(move || {
+            if !root.is_dir() {
+                return HashSet::new();
+            }
+            paths
+                .into_iter()
+                .filter(|(_, path)| {
+                    matches!(std::fs::metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                })
+                .map(|(id, _)| id)
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 }
 

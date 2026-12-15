@@ -186,7 +186,7 @@ export function ReviewView({
       if (e.key === "Escape") {
         e.preventDefault();
         onExit();
-      } else if (k === "g" && picks[cursor]) {
+      } else if (k === "g" && picks[cursor] && groupSize(picks[cursor]) > 0) {
         e.preventDefault();
         onRoute(cursor);
       }
@@ -281,12 +281,21 @@ export function ReviewView({
           current={cursor}
           filter={prefs.filter}
           sort={prefs.sort}
+          tile={prefs.tile}
           onFilter={(filter: GroupFilter) => updatePrefs({ filter })}
           onSort={(sort: GroupSort) => updatePrefs({ sort })}
+          onTile={(tile) => {
+            // Only the look changes: keep the queue as it is.
+            const merged = { ...prefs, tile };
+            setPrefs(merged);
+            saveReviewQueue(merged);
+          }}
           onFocus={setCursor}
           onOpen={(idx) => onRoute(idx)}
+          tags={tags}
+          onSetTag={onSetTag}
         />
-      ) : pick ? (
+      ) : pick && groupSize(pick) > 0 ? (
         <GroupReview
           key={group}
           runId={run.id}

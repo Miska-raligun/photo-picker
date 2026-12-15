@@ -52,12 +52,20 @@ except the explicit VLM calls you trigger with your own key.
   references alone, with no contrast change and no preview.
   The page shows an approximate before/after first.
 - **Review page**: a full-page, keyboard-first review of a run. A group
-  overview (filter: needs review / unreviewed / 2+ photos; order: shoot
-  order or needs-review first) flags close calls, kept photos with closed
-  eyes and groups where the AI disagrees. In a group, `P` / `X` keep or
-  drop, `Enter` confirms the group and opens the next unreviewed one,
-  `C` compares 2–4 photos side by side with synced zoom, and
-  `Ctrl+Z` undoes. Press `?` for every shortcut.
+  overview (filter: needs review / unreviewed / 2+ photos / single photos;
+  order: shoot order or needs-review first) flags close calls, kept photos
+  with closed eyes and groups where the AI disagrees. Single photos are
+  marked right in the overview: `P` / `X` on a tile (or on a selection,
+  `Ctrl+A` / Shift- or Ctrl-click), hover buttons, or `Z` for a
+  full-screen pass over them. In a group, `P` / `X` keep or drop, `Enter`
+  confirms the group and opens the next unreviewed one, `C` compares 2–4
+  photos side by side with synced zoom, and `Ctrl+Z` undoes. Press `?`
+  for every shortcut.
+- **Deleting**: in in-place mode, *Apply* sends the photos you drop to the
+  trash (or deletes them). Photos no longer on disk — deleted from this
+  run, from another scan of the same folder, or outside the app — drop out
+  of the run's groups, so they're never offered again; a file restored
+  from the trash comes back.
 - **Decisions that stick**: your keep/drop decisions are stored by the
   server, keyed by file content, so they survive re-scans with other
   parameters, server restarts and browser switches. Each run shows how

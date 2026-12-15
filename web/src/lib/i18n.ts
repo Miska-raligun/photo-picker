@@ -184,6 +184,7 @@ const enMessages = {
       statCompGroups: "comp groups",
       statKept: "kept",
       statRejected: "rejected",
+      statDeleted: "deleted",
       statElapsed: "elapsed",
       statSkipped: "skipped",
       statSkippedTitle: "Couldn't be read or scored — not sorted, left untouched",
@@ -318,6 +319,16 @@ const enMessages = {
       rvOverview: "Group overview",
       rvUndo: "Undo / redo",
       rvEsc: "Clear selection, then back to the overview, then exit",
+      groupOverview: "Group overview",
+      ovMove: "Move between groups",
+      ovOpen: "Open the group",
+      ovMark: "Keep / drop / reset a single photo (or every single photo selected)",
+      ovSpace: "Toggle keep / drop of a single photo",
+      ovView: "Full-screen viewer over the single photos (P/X mark and move on)",
+      ovSelect: "Select all groups in the list",
+      ovClick: "Select several groups",
+      ovLast: "Back to the last group opened",
+      ovEsc: "Clear selection, then exit",
     },
     compare: {
       title: "Compare with another scan",
@@ -433,7 +444,6 @@ const enMessages = {
       rejectedFiles: "rejected files",
       fromSource: "from the source.",
       keptByOverride: "kept by override",
-      applied: "Applied",
       applyN: (n: number) => `Apply (${n})`,
       confirmTitle: "Apply selection",
       confirmDescPrefix: "About to remove",
@@ -452,6 +462,9 @@ const enMessages = {
       toastReveal: "Show in folder",
       toastRevealFailed: "Could not open file manager",
       toastManifestSaved: (p: string) => `Audit log saved to ${p}`,
+      nothingLeft: (n: number) =>
+        `Nothing left to delete — ${n} ${n === 1 ? "photo is" : "photos are"} already gone from the source.`,
+      alreadyGone: (n: number) => `${n} already deleted`,
     },
     browse: {
       sourceTitle: "Select source folder or photos",
@@ -490,6 +503,7 @@ const enMessages = {
       filterNeeds: "Needs review",
       filterUnreviewed: "Unreviewed",
       filterMulti: "2+ photos",
+      filterSingle: "Single photos",
       sortTime: "Shoot order",
       sortPriority: "Needs review first",
       queueEmpty: "No groups match this filter.",
@@ -552,6 +566,18 @@ const enMessages = {
       hintBar:
         "←/→ photo · P keep · X drop · U reset · O only this · Enter confirm & next · J/K group · Z view · C compare · ? all keys",
       selected: (n: number) => `${n} selected`,
+      selectedGroups: (n: number) => `${n} ${n === 1 ? "group" : "groups"} selected`,
+      tileSize: "Tile size",
+      overviewHint:
+        "Arrows move · Enter open group · P keep · X drop · U reset · Space toggle · Z full-screen · Ctrl+A select all · ? all keys",
+      singlesOnly: "Mark multi-photo groups inside the group — press Enter to open it.",
+      marked: (n: number, v: "keep" | "drop" | "flip" | null) =>
+        v === null
+          ? `${n} ${n === 1 ? "photo" : "photos"} back to the algorithm's verdict`
+          : v === "flip"
+            ? `Toggled ${n} ${n === 1 ? "photo" : "photos"}`
+            : `Marked ${n} ${n === 1 ? "photo" : "photos"} to ${v}`,
+      skippedMulti: (n: number) => `${n} multi-photo ${n === 1 ? "group" : "groups"} skipped`,
       clearSelection: "Clear selection (Esc)",
       closedEyes: (n: number) => `${n} closed ${n === 1 ? "eye" : "eyes"}`,
       faces: (n: number) => `${n} ${n === 1 ? "face" : "faces"}`,
@@ -748,6 +774,7 @@ export const messages: Record<Lang, Messages> = {
       statCompGroups: "构图组",
       statKept: "保留",
       statRejected: "拒绝",
+      statDeleted: "已删除",
       statElapsed: "耗时",
       statSkipped: "跳过",
       statSkippedTitle: "无法读取或评分 · 未参与筛选，原文件保持不动",
@@ -880,6 +907,16 @@ export const messages: Record<Lang, Messages> = {
       rvOverview: "分组总览",
       rvUndo: "撤销 / 重做",
       rvEsc: "清空选区，再按返回总览，再按退出",
+      groupOverview: "分组总览",
+      ovMove: "在分组间移动",
+      ovOpen: "打开分组",
+      ovMark: "保留 / 删除 / 恢复单张照片（或选中的所有单张）",
+      ovSpace: "切换单张照片的保留 / 删除",
+      ovView: "全屏逐张看单张照片（P/X 标记后自动下一张）",
+      ovSelect: "全选列表里的分组",
+      ovClick: "多选分组",
+      ovLast: "回到上次打开的分组",
+      ovEsc: "清空选区，再按退出",
     },
     compare: {
       title: "与另一次扫描对比",
@@ -993,7 +1030,6 @@ export const messages: Record<Lang, Messages> = {
       rejectedFiles: "张被拒照片",
       fromSource: "（来自源目录）。",
       keptByOverride: "张被强制保留",
-      applied: "已执行",
       applyN: (n: number) => `执行删除（${n} 张）`,
       confirmTitle: "确认操作",
       confirmDescPrefix: "即将从",
@@ -1011,6 +1047,8 @@ export const messages: Record<Lang, Messages> = {
       toastReveal: "在文件管理器中显示",
       toastRevealFailed: "打开文件管理器失败",
       toastManifestSaved: (p: string) => `删除清单已保存到 ${p}`,
+      nothingLeft: (n: number) => `没有待删除的照片了，已有 ${n} 张从源目录删除。`,
+      alreadyGone: (n: number) => `已删除 ${n} 张`,
     },
     browse: {
       sourceTitle: "选择源目录或单张照片",
@@ -1047,6 +1085,7 @@ export const messages: Record<Lang, Messages> = {
       filterNeeds: "需要看",
       filterUnreviewed: "未审",
       filterMulti: "2 张以上",
+      filterSingle: "单张",
       sortTime: "拍摄顺序",
       sortPriority: "需要看的优先",
       queueEmpty: "没有符合筛选条件的分组。",
@@ -1107,6 +1146,18 @@ export const messages: Record<Lang, Messages> = {
       hintBar:
         "←/→ 选照片 · P 保留 · X 删除 · U 恢复 · O 只留这张 · Enter 确认并下一组 · J/K 切换分组 · Z 大图 · C 对比 · ? 全部快捷键",
       selected: (n: number) => `已选 ${n} 张`,
+      selectedGroups: (n: number) => `已选 ${n} 组`,
+      tileSize: "缩略图大小",
+      overviewHint:
+        "方向键 移动 · Enter 打开分组 · P 保留 · X 删除 · U 恢复 · 空格 切换 · Z 大图 · Ctrl+A 全选 · ? 全部快捷键",
+      singlesOnly: "多张的分组要进入分组后标记，按 Enter 打开。",
+      marked: (n: number, v: "keep" | "drop" | "flip" | null) =>
+        v === null
+          ? `已将 ${n} 张恢复为算法判断`
+          : v === "flip"
+            ? `已切换 ${n} 张`
+            : `已将 ${n} 张标为${v === "keep" ? "保留" : "删除"}`,
+      skippedMulti: (n: number) => `跳过了 ${n} 个多张分组`,
       clearSelection: "清空选区（Esc）",
       closedEyes: (n: number) => `${n} 人闭眼`,
       faces: (n: number) => `${n} 张人脸`,

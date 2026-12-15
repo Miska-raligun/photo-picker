@@ -448,7 +448,7 @@ export default function App() {
             )}
             tags={detailRunId ? getTags(detailRunId) : new Map()}
             onOpenReview={(idx) => detailRunId && openReview(detailRunId, idx)}
-            onApplyDone={(result) => {
+            onApplyDone={async (result) => {
               if (!detailRunId) return;
               // After a successful apply, only the photo ids that were
               // actually deleted lose their decisions and tags — files the
@@ -474,7 +474,9 @@ export default function App() {
                 });
                 removeTags(detailRunId, deletedIds);
               }
-              subscribeProgress(detailRunId);
+              // Re-read the run: the server leaves deleted files out of its
+              // groups, so the review and the apply bar show what's left.
+              await refreshRun(detailRunId);
             }}
           />
         </ErrorBoundary>

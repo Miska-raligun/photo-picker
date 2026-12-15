@@ -172,12 +172,13 @@ export function adoptAiRanking(
   return out;
 }
 
-export type GroupFilter = "all" | "needs" | "unreviewed" | "multi";
+export type GroupFilter = "all" | "needs" | "unreviewed" | "multi" | "single";
 export type GroupSort = "time" | "priority";
 
 /// The review queue: indices into `picks` (which arrive in shoot order),
 /// filtered and sorted. "needs" keeps unreviewed groups with a reason to
 /// look; "priority" puts the most serious reasons first, then shoot order.
+/// Groups whose photos have all been deleted are never in it.
 export function groupOrder(
   picks: CompositionPickView[],
   decisions: Decisions,
@@ -193,6 +194,7 @@ export function groupOrder(
     prio: reviewPriority(p, decisions, explanations[p.index]),
   }));
   const kept = rows.filter((r) => {
+    if (r.size === 0) return false;
     switch (filter) {
       case "needs":
         return !r.reviewed && r.reasons.length > 0;
@@ -200,6 +202,8 @@ export function groupOrder(
         return !r.reviewed;
       case "multi":
         return r.size >= 2;
+      case "single":
+        return r.size === 1;
       default:
         return true;
     }
@@ -216,4 +220,35 @@ export function confirmGroup(p: CompositionPickView, decisions: Decisions): Reco
     if (!decisions.has(g.photo.photo_id)) out[g.photo.photo_id] = g.algo;
   }
   return out;
+}
+
+/// The one photo of a single-photo group, else undefined.
+export function singlePhoto(p: CompositionPickView | undefined): GroupPhoto | undefined {
+  if (!p || groupSize(p) !== 1) return undefined;
+  return groupPhotos(p)[0];
+}
+
+/// Mark the single-photo groups among `idxs` from the group overview, where
+/// a tile is the photo: `v` sets it ("flip" toggles its current verdict,
+/// null returns it to the algorithm). Groups with more photos are a choice
+/// to make inside the group, so they're left alone and counted in `skipped`.
+export function markSingles(
+  picks: CompositionPickView[],
+  idxs: readonly number[],
+  decisions: Decisions,
+  v: Verdict | null | "flip"
+): { changes: Record<string, Verdict | null>; skipped: number } {
+  const changes: Record<string, Verdict | null> = {};
+  let skipped = 0;
+  for (const i of idxs) {
+    const g = singlePhoto(picks[i]);
+    if (!g) {
+      if (picks[i] && groupSize(picks[i]) > 1) skipped++;
+      continue;
+    }
+    const id = g.photo.photo_id;
+    changes[id] =
+      v === "flip" ? (effectiveVerdict(g.algo, id, decisions) === "keep" ? "drop" : "keep") : v;
+  }
+  return { changes, skipped };
 }

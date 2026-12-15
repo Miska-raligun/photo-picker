@@ -9,6 +9,7 @@ import {
   groupPhotos,
   isReviewed,
   keepOnly,
+  markSingles,
   overridesToDecisions,
   reviewPriority,
   reviewReasons,
@@ -169,6 +170,24 @@ describe("review queue", () => {
     expect(groupOrder(picks, d, {}, "unreviewed", "time")).toEqual([0, 2]);
     expect(groupOrder(picks, d, {}, "needs", "time")).toEqual([2]);
     expect(groupOrder(picks, d, {}, "all", "priority")).toEqual([2, 0, 3, 1]);
+    expect(groupOrder(picks, d, {}, "single", "time")).toEqual([1]);
+  });
+
+  it("leaves out groups whose photos were all deleted", () => {
+    const picks = [pick(0, ["a"], []), pick(1, [], []), pick(2, ["b"], ["c"])];
+    expect(groupOrder(picks, none, {}, "all", "time")).toEqual([0, 2]);
+    expect(groupOrder(picks, none, {}, "all", "priority")).toEqual([2, 0]);
+  });
+
+  it("marks single-photo groups from the overview and skips the rest", () => {
+    const picks = [pick(0, ["a"], []), pick(1, ["b"], ["c"]), pick(2, ["d"], []), pick(3, [], [])];
+    const d = new Map<string, Verdict>([["d", "drop"]]);
+    expect(markSingles(picks, [0, 1, 2, 3], d, "drop")).toEqual({
+      changes: { a: "drop", d: "drop" },
+      skipped: 1,
+    });
+    expect(markSingles(picks, [0, 2], d, "flip").changes).toEqual({ a: "drop", d: "keep" });
+    expect(markSingles(picks, [2], d, null).changes).toEqual({ d: null });
   });
 
   it("confirming a group records the current verdict for undecided photos", () => {
