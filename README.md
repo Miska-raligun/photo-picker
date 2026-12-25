@@ -1,5 +1,13 @@
 # photo-pick
 
+**Shot 800 frames this afternoon and dreading the cull?** photo-pick picks the keepers for you — entirely on your own machine. No upload, no cloud, no telemetry: your photos never leave your disk.
+
+[![Rust](https://img.shields.io/badge/Rust-single%20binary-orange)](https://github.com/Miska-raligun/photo-picker)
+[![Local-first](https://img.shields.io/badge/local--first-no%20upload-green)](https://github.com/Miska-raligun/photo-picker)
+[![Stars](https://img.shields.io/github/stars/Miska-raligun/photo-picker?style=social)](https://github.com/Miska-raligun/photo-picker)
+
+[中文说明](README.zh.md)
+
 Local two-stage culling for burst-mode photography.
 
 A Rust pipeline that ingests a folder of photos (JPEG or RAW), groups
