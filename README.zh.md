@@ -4,6 +4,10 @@
 
 [English](README.md)
 
+![photo-pick 主页](docs/screenshots/photopick-home.png)
+
+![挑选结果：24 张进，留 16 张，淘汰 8 张](docs/screenshots/photopick-run.png)
+
 ## 它做什么
 
 - **两阶段挑选**：先把连拍的近重复照片分组，每组按锐度、曝光、睁眼情况选出最优；再按构图相似度重组，用美学+人脸权重选出最终保留集
