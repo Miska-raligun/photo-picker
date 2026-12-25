@@ -4,9 +4,9 @@
 
 [English](README.md)
 
-![photo-pick 主页](docs/screenshots/photopick-home.png)
+![photo-pick 主页](docs/screenshots/photopick-home.jpg)
 
-![挑选结果：24 张进，留 16 张，淘汰 8 张](docs/screenshots/photopick-run.png)
+![挑选结果：24 张进，留 16 张，淘汰 8 张](docs/screenshots/photopick-run.jpg)
 
 ## 它做什么
 

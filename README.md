@@ -10,9 +10,9 @@
 
 Local two-stage culling for burst-mode photography.
 
-![photo-pick home](docs/screenshots/photopick-home.png)
+![photo-pick home](docs/screenshots/photopick-home.jpg)
 
-![Culling results: 24 photos in, 16 kept, 8 rejected](docs/screenshots/photopick-run.png)
+![Culling results: 24 photos in, 16 kept, 8 rejected](docs/screenshots/photopick-run.jpg)
 
 A Rust pipeline that ingests a folder of photos (JPEG or RAW), groups
 near-duplicate bursts, scores each photo on a handful of dimensions, and
