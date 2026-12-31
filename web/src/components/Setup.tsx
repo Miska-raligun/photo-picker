@@ -43,9 +43,10 @@ export function Setup({ online }: { online?: boolean }) {
     }
   }
 
-  async function copy() {
+  async function copy(entryOnly: boolean) {
     try {
-      await navigator.clipboard.writeText(config);
+      const text = entryOnly ? JSON.stringify(JSON.parse(config).mcpServers, null, 2).slice(1, -1).trim() : config;
+      await navigator.clipboard.writeText(text);
       toast.success(zh ? "已复制，请在 Kagura 中合并配置" : "Copied. Merge into Kagura.");
     } catch {
       toast.info(zh ? "请选中下方配置手动复制" : "Select and copy the configuration below.");
@@ -73,10 +74,13 @@ export function Setup({ online }: { online?: boolean }) {
             <Input value={folder} onChange={e => setFolder(e.target.value)} placeholder="D:/Photos/Travel" />
             <span className="text-muted-foreground">{zh ? "留空只分享选片统计和评分。填写后神乐可调用 score_photos 对目录内照片打分，请只填需要的相册。" : "Leave blank for summaries only. A folder grants score_photos access to photos inside it."}</span>
           </label>
-          <p>{zh ? "② 打开 Kagura 管理台 → 扩展 / MCP。已有服务时，只把 photopick 条目合入 mcp.json 的 mcpServers，保留其他服务。" : "2. Open Kagura → Extensions / MCP. Merge only photopick into mcpServers in mcp.json if other servers exist."}</p>
+          <p>{zh ? "② 打开 Kagura 管理台 → 扩展 / MCP → MCP 服务器 → mcp.json。已有 THR 等服务时，把新条目放在 mcpServers 内，与其他条目用逗号分隔。" : "2. Open Kagura → Extensions / MCP. Merge only photopick into mcpServers in mcp.json if other servers exist."}</p>
           <textarea readOnly aria-label="mcp.json" value={config} onFocus={e => e.target.select()} className="h-32 w-full rounded-lg bg-muted p-2 font-mono text-xs" />
-          <Button disabled={!exe.trim()} onClick={copy}>{zh ? "复制 MCP 配置" : "Copy MCP configuration"}</Button>
-          <p>{zh ? "③ 保存并等待约 10 秒，在线时指示灯会变绿。仍未连接？检查 Kagura 中 photopick 的启动错误，确认程序路径正确、服务已启用，再重载 MCP。" : "3. Save and wait about 10 seconds for green. If offline, check the photopick startup error, executable and enabled state, then reload MCP."}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={!exe.trim()} onClick={() => copy(true)}>{zh ? "仅复制 photopick 条目" : "Copy entry only"}</Button>
+            <Button variant="outline" disabled={!exe.trim()} onClick={() => copy(false)}>{zh ? "复制完整配置（首次使用）" : "Copy full config (first use)"}</Button>
+          </div>
+          <p>{zh ? "③ 点「保存并连接」，等待约 10 秒，在线时指示灯会变绿。仍未连接？检查 Kagura 中 photopick 的启动错误，确认程序路径正确、服务已启用，再重载 MCP。" : "3. Save and wait about 10 seconds for green. If offline, check the photopick startup error, executable and enabled state, then reload MCP."}</p>
         </> : <>
           <DialogHeader>
             <DialogTitle>{manage}</DialogTitle>
