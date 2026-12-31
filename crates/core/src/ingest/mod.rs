@@ -9,7 +9,7 @@ pub use decoder::{
 };
 pub use exif::ExifInfo;
 pub use scanner::{
-    classify_extension, scan_files, scan_files_with_skips, FsScanner, PhotoSource, Scanner,
+    classify_extension, hash_prefix, scan_files, scan_files_with_skips, FsScanner, PhotoSource, Scanner,
 };
 
 use chrono::{DateTime, Utc};

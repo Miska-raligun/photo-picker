@@ -26,11 +26,12 @@ fn photo_ref(path: PathBuf) -> (PhotoId, PhotoRef) {
         id,
         PhotoRef {
             id,
+            sha256_short: photo_pick_core::ingest::hash_prefix(&path).unwrap_or_default(),
             path,
             format: ImageFormat::Jpeg,
             captured_at: None,
             file_size: 3,
-            sha256_short: [0u8; 16],
+
             burst_id: None,
             drive_mode: None,
             iso: None,
@@ -988,4 +989,74 @@ async fn run_detail_leaves_out_photos_no_longer_on_disk() {
     let (_, run) = send_json(&app, "GET", &uri, None).await;
     assert_eq!(run["deleted_count"], 0);
     assert_eq!(run["composition_picks"][0]["rejected"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn apply_rechecks_content_after_preview_and_refuses_unknown_hashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("photo.jpg");
+    let old = tmp.path().join("old.jpg");
+    std::fs::write(&path, b"one").unwrap();
+    std::fs::write(&old, b"old").unwrap();
+    let (id, photo) = photo_ref(path.clone());
+    let (other, mut legacy) = photo_ref(old.clone());
+    legacy.sha256_short = [0; 16];
+    let state = test_state(tmp.path());
+    let run = insert_run(&state, tmp.path().into(), tmp.path().into(),
+        vec![(id, photo), (other, legacy)]).await;
+    let app = router(state);
+    let uri = format!("/api/runs/{run}/apply");
+    for preview in [true, false] {
+        let (_, res) = post_json(&app, &uri, serde_json::json!({
+            "delete_ids": [id.to_string(), other.to_string()],
+            "dry_run": preview, "use_trash": false
+        })).await;
+        assert_eq!(res["failed"].as_array().unwrap().len(), if preview { 1 } else { 2 });
+        if preview { std::fs::write(&path, b"two").unwrap(); }
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"two");
+    assert!(old.exists());
+}
+
+#[tokio::test]
+async fn repeat_scans_share_cache_but_restore_distinct_reports() {
+    let _env = ROOTS_ENV.lock().await;
+    let tmp = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = tmp.path().join("shoot");
+    let output = tmp.path().join("reports");
+    std::fs::create_dir(&root).unwrap();
+    let state = test_state(tmp.path());
+    let app = router(state.clone());
+    let mut ids = vec![];
+    for i in 1..=2 {
+        image::RgbImage::new(64, 48).save(root.join(format!("{i}.jpg"))).unwrap();
+        let (status, res) = post_json(&app, "/api/scan", serde_json::json!({
+            "root": root, "output": output, "enable_clip": false, "enable_face": false
+        })).await;
+        assert_eq!(status, StatusCode::OK);
+        let id = res["run_id"].as_str().unwrap().to_owned();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let runs = state.runs.lock().await;
+            let rec = &runs[&id];
+            if !matches!(rec.status, RunStatus::Running) {
+                assert!(matches!(rec.status, RunStatus::Completed));
+                assert_eq!(rec.output, output.join("runs").join(&id));
+                assert!(rec.output.join("report.json").exists());
+                break;
+            }
+            drop(runs);
+            assert!(std::time::Instant::now() < until);
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        ids.push(id);
+    }
+    assert!(output.join(".cache.db").exists());
+    state.persist_runs().await;
+    let restored = test_state(tmp.path());
+    restored.load_from_disk().await;
+    for (i, id) in ids.iter().enumerate() {
+        restored.ensure_rehydrated(id).await;
+        assert_eq!(restored.runs.lock().await[id].photos.len(), i + 1);
+    }
 }

@@ -26,7 +26,8 @@ use std::path::Path;
 ///   cached `sharpness_raw` / `exposure` values
 /// - v6: sharpness measured per grid cell on a 2560 px detail image
 ///   (`sharp_cells`), face sharpness / eye state from detail crops
-pub const FEATURE_SCHEMA_VERSION: i64 = 6;
+/// - v7: full-frame aesthetic; absent face detector is distinct from no faces.
+pub const FEATURE_SCHEMA_VERSION: i64 = 7;
 
 pub struct CacheStore {
     conn: Connection,

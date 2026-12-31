@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Aperture, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
+import { Aperture, Search, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
+import { Rangefinder } from "./components/Rangefinder";
 import { ScanForm } from "./components/ScanForm";
 import { StyleStudio } from "./components/StyleStudio";
 import { RunCard } from "./components/RunCard";
@@ -41,6 +42,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Top-level tool: culling (scan runs) or style extraction. Independent —
   // style extraction doesn't need a scan. Remembered per browser.
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
   const [mode, setModeState] = useState<AppMode>(loadMode);
   const setMode = (next: AppMode) => {
     setModeState(next);
@@ -268,6 +271,8 @@ export default function App() {
   }, [subscribeProgress]);
 
   function handleScanStarted(runId: string, summary: string) {
+    setSearch("");
+    setStatus("all");
     const placeholder: RunRecord = {
       id: runId,
       root: summary,
@@ -325,6 +330,11 @@ export default function App() {
   }
 
   const hasRuns = runs.length > 0;
+  const zh = lang === "zh";
+  const visibleRuns = runs.filter(r =>
+    (status === "all" || r.status.state === status) &&
+    (r.root + " " + r.id).toLowerCase().includes(search.trim().toLowerCase())
+  );
 
   return (
     <I18nContext.Provider value={{ lang, setLang, m }}>
@@ -340,96 +350,82 @@ export default function App() {
             </div>
           </div>
         )}
-        {/* Toggles float in the corner so the hero stays clean. */}
-        <div className="absolute top-4 right-4 z-10 flex items-center gap-1">
-          {version && (
-            <span
-              className="text-[0.65rem] font-mono text-muted-foreground/70 px-1.5 select-none tabular-nums"
-              title={`photo-pick v${version}`}
-            >
-              v{version}
-            </span>
-          )}
-          <ThemeToggle />
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setSettingsOpen(true)}
-            className="text-muted-foreground hover:text-foreground"
-            aria-label={m.common.settings}
-          >
-            <SettingsIcon className="h-4 w-4" />
-          </Button>
-          <LanguageToggle />
-        </div>
-
-        <main className="max-w-5xl mx-auto px-6 pb-20">
-          {mode === "style" ? (
+        <header className="studio-nav">
+          <div className="studio-bar">
+            <div className="flex items-center gap-2 font-semibold text-xl tracking-tight">
+              <Aperture className="size-8 text-primary" /> PhotoPick
+            </div>
+            <ModeSwitch mode={mode} onChange={setMode} />
+            <div className="flex items-center gap-1 ml-auto">
+              {version && <span className="hidden md:inline text-xs text-muted-foreground font-mono mr-3">v{version}</span>}
+              <ThemeToggle />
+              <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(true)}
+                className="text-muted-foreground hover:text-foreground" aria-label={m.common.settings}>
+                <SettingsIcon className="size-4" />
+              </Button>
+              <LanguageToggle />
+            </div>
+          </div>
+        </header>
+        <main className="studio-main">
+          {mode === "style" ? <StyleStudio /> : (
             <>
-              <header className="pt-8 mb-8 flex flex-wrap items-center gap-3">
-                <span className="grid place-items-center h-10 w-10 rounded-xl bg-primary/10 text-primary ring-1 ring-primary/15 shadow-sm shrink-0">
-                  <Aperture className="h-5 w-5" />
-                </span>
-                <h1 className="text-xl font-semibold tracking-tight shrink-0">
-                  {m.common.appName}
-                </h1>
-                <ModeSwitch mode={mode} onChange={setMode} />
-              </header>
-              <StyleStudio />
-            </>
-          ) : !hasRuns ? (
-            // Empty: a Google-like centered hero — brand + one prominent input.
-            <FadeUp className="min-h-[78vh] flex flex-col items-center justify-center text-center gap-7">
-              <div className="flex flex-col items-center gap-3">
-                <span className="grid place-items-center h-16 w-16 rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/15 shadow-sm">
-                  <Aperture className="h-8 w-8" />
-                </span>
-                <h1 className="text-4xl font-semibold tracking-tight">
-                  {m.common.appName}
-                </h1>
-                <p className="text-muted-foreground text-sm max-w-md">
-                  {m.common.tagline}
-                </p>
-                <p className="text-muted-foreground/70 text-xs max-w-md">
-                  {m.common.firstRunHint}
-                </p>
-              </div>
-              <ModeSwitch mode={mode} onChange={setMode} />
-              <ScanForm onScanStarted={handleScanStarted} />
-            </FadeUp>
-          ) : (
-            // With runs: brand shrinks into a top bar with a compact input.
-            <>
-              <header className="pt-8 mb-8 flex flex-wrap items-center gap-3">
-                <span className="grid place-items-center h-10 w-10 rounded-xl bg-primary/10 text-primary ring-1 ring-primary/15 shadow-sm shrink-0">
-                  <Aperture className="h-5 w-5" />
-                </span>
-                <h1 className="text-xl font-semibold tracking-tight shrink-0">
-                  {m.common.appName}
-                </h1>
-                <ModeSwitch mode={mode} onChange={setMode} />
-                <div className="flex-1 min-w-0 max-w-xl ml-auto">
-                  <ScanForm onScanStarted={handleScanStarted} compact />
+              <section className={hasRuns ? "shoot compact" : "shoot"}>
+                <Rangefinder />
+                <div className="shoot-copy">
+                  <div className="eyebrow">RAW　 /　 JPEG</div>
+                  <h1>{zh ? "从这一组，选出好照片。" : "Find your best frames."}</h1>
+                  {!hasRuns && <p>{zh ? "选择文件夹或多张照片。在本机完成连拍分组、清晰度分析和初选。" :
+                    "Choose a folder or individual photos. Group bursts and compare sharpness locally."}</p>}
+                  <ScanForm onScanStarted={handleScanStarted} compact={hasRuns} />
                 </div>
-              </header>
-
-              <div className="mb-3 text-xs uppercase tracking-wider text-muted-foreground font-semibold">
-                {m.common.runsSection}
-              </div>
-
-              <div className="space-y-4">
-                {runs.map((r, i) => (
-                  <FadeUp key={r.id} delay={Math.min(i, 6) * 0.04}>
-                    <ErrorBoundary resetKey={r.status.state}>
-                      <RunCard
-                        run={r}
-                        progress={progress.get(r.id) ?? null}
-                        onOpenDetail={() => setDetailRunId(r.id)}
-                      />
-                    </ErrorBoundary>
-                  </FadeUp>
-                ))}
-              </div>
+              </section>
+              {!hasRuns ? (
+                <div className="workflow">
+                  {(zh ? [
+                    ["导入原片", "支持 JPEG 和 RAW，可直接粘贴本地路径。"],
+                    ["复核推荐", "按连拍和构图分组，逐组比较细节并调整保留项。"],
+                    ["导出精选", "扫描不会改动原片。确认后再导出或移入回收站。"]
+                  ] : [
+                    ["Import originals", "Browse JPEG and RAW files or paste a local path."],
+                    ["Review picks", "Compare similar frames in each burst and refine your selection."],
+                    ["Export keepers", "Scanning leaves originals intact. Export or discard after review."]
+                  ]).map(([title, hint], i) => (
+                    <div key={title}><span>0{i + 1}</span><h2>{title}</h2><p>{hint}</p></div>
+                  ))}
+                </div>
+              ) : <>
+                <div className="flex flex-wrap items-center gap-3 mt-8 mb-4">
+                  <h2 className="mr-auto text-lg font-semibold">{m.common.runsSection}
+                    <span className="text-muted-foreground ml-2 text-sm tabular-nums">{visibleRuns.length} / {runs.length}</span>
+                  </h2>
+                  <label className="flex items-center border bg-card rounded-lg h-9 px-3 gap-2 focus-within:border-primary">
+                    <Search className="size-4 text-muted-foreground" />
+                    <input type="search" className="w-40 outline-none text-sm bg-transparent" value={search}
+                      placeholder={zh ? "搜索目录或任务 ID" : "Folder or task ID"} onChange={e => setSearch(e.target.value)} />
+                  </label>
+                  <select className="text-sm bg-card border h-9 rounded-lg px-2" value={status}
+                    aria-label={zh ? "任务状态" : "Task status"} onChange={e => setStatus(e.target.value)}>
+                    <option value="all">{zh ? "全部状态" : "All states"}</option>
+                    <option value="running">{zh ? "进行中" : "Running"}</option>
+                    <option value="completed">{zh ? "已完成" : "Completed"}</option>
+                    <option value="failed">{zh ? "失败" : "Failed"}</option>
+                    <option value="cancelled">{zh ? "已取消" : "Cancelled"}</option>
+                  </select>
+                </div>
+                {!visibleRuns.length && <Button variant="outline" onClick={() => {setSearch(""); setStatus("all");}}>
+                  {zh ? "没有匹配的任务，清除筛选" : "No matches · Clear filters"}
+                </Button>}
+                <div className="space-y-4">
+                  {visibleRuns.map((r, i) => (
+                    <FadeUp key={r.id} delay={Math.min(i, 6) * 0.04}>
+                      <ErrorBoundary resetKey={r.status.state}>
+                        <RunCard run={r} progress={progress.get(r.id) ?? null} onOpenDetail={() => setDetailRunId(r.id)} />
+                      </ErrorBoundary>
+                    </FadeUp>
+                  ))}
+                </div>
+              </>}
             </>
           )}
         </main>

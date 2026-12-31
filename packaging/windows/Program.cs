@@ -81,18 +81,58 @@ sealed class Studio : Form {
         if (closing) return;
         const string origin = "http://127.0.0.1:27777/";
         var core = view.CoreWebView2;
-        core.AddWebResourceRequestedFilter(origin + "api/*", CoreWebView2WebResourceContext.All);
-        core.WebResourceRequested += (_, e) => {
-            if (e.Request.Uri.StartsWith(origin + "api/", StringComparison.Ordinal))
-                e.Request.Headers.SetHeader("Authorization", "Bearer " + token);
-        };
-        core.NavigationStarting += (_, e) => {
-            if (!e.Uri.StartsWith(origin, StringComparison.Ordinal)) e.Cancel = true;
-        };
-        core.NewWindowRequested += (_, e) => {
+        void ConfigureLocalView(CoreWebView2 browser) {
+            browser.AddWebResourceRequestedFilter(origin + "api/*", CoreWebView2WebResourceContext.All);
+            browser.WebResourceRequested += (_, e) => {
+                if (e.Request.Uri.StartsWith(origin + "api/", StringComparison.Ordinal))
+                    e.Request.Headers.SetHeader("Authorization", "Bearer " + token);
+            };
+            browser.NavigationStarting += (_, e) => {
+                if (!e.Uri.StartsWith(origin, StringComparison.Ordinal)) e.Cancel = true;
+            };
+        }
+        ConfigureLocalView(core);
+        core.NewWindowRequested += async (_, e) => {
             e.Handled = true;
-            if (e.Uri.StartsWith(origin, StringComparison.Ordinal)) core.Navigate(e.Uri);
+            if (!e.Uri.StartsWith(origin, StringComparison.Ordinal)) return;
+            var uri = e.Uri;
+            var popup = new Form { Text = Text, Icon = Icon, Size = Size, StartPosition = FormStartPosition.CenterParent };
+            var child = new WebView2 { Dock = DockStyle.Fill };
+            popup.Controls.Add(child);
+            popup.Show(this);
+            try {
+                await child.EnsureCoreWebView2Async(env);
+                if (popup.IsDisposed) return;
+                ConfigureLocalView(child.CoreWebView2);
+                child.CoreWebView2.Navigate(uri);
+            } catch (Exception ex) {
+                if (!popup.IsDisposed) { MessageBox.Show(popup, ex.Message); popup.Close(); }
+            }
         };
+        // The installer test waits for both the rendered React shell and an
+        // authenticated API round trip (a working health probe alone is insufficient).
+        if (Environment.GetEnvironmentVariable("PHOTO_PICK_SMOKE") == "1") {
+            core.WebMessageReceived += (_, e) => {
+                if (e.Source.StartsWith(origin, StringComparison.Ordinal) && e.WebMessageAsJson == "\"ready\"")
+                    Text = "PhotoPick - Ready";
+            };
+            core.NavigationCompleted += async (_, e) => {
+                if (!e.IsSuccess || closing) return;
+                try {
+                    await core.ExecuteScriptAsync("""
+                        fetch('/api/info').then(r => {
+                          if (!r.ok) return;
+                          const timer = setInterval(() => {
+                            if (document.querySelector('.studio-nav')) {
+                              clearInterval(timer);
+                              window.chrome.webview.postMessage('ready');
+                            }
+                          }, 100);
+                        });
+                        """);
+                } catch (Exception) when (closing) { }
+            };
+        }
         core.Navigate(origin);
     }
 

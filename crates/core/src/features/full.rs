@@ -3,7 +3,7 @@ use crate::error::Result;
 use crate::ingest::PhotoRef;
 use crate::scoring::{
     compute_raw_scores_detailed, learned_aesthetic, AestheticScorer, CompositionScorer, FaceDetector,
-    HeuristicAestheticScorer, HeuristicCompositionScorer, NoFaceDetectorStub,
+    HeuristicAestheticScorer, HeuristicCompositionScorer,
 };
 use image::DynamicImage;
 #[cfg(feature = "onnx")]
@@ -21,7 +21,7 @@ pub struct FullExtractor {
     hashes: HashOnlyExtractor,
     #[cfg(feature = "onnx")]
     clip: Option<SessionPool<ClipEncoder>>,
-    face: Box<dyn FaceDetector>,
+    face: Option<Box<dyn FaceDetector>>,
     aesthetic: Box<dyn AestheticScorer>,
     composition: Box<dyn CompositionScorer>,
 }
@@ -38,7 +38,7 @@ impl FullExtractor {
             hashes: HashOnlyExtractor::new(),
             #[cfg(feature = "onnx")]
             clip: None,
-            face: Box::new(NoFaceDetectorStub),
+            face: None,
             aesthetic: Box::new(HeuristicAestheticScorer),
             composition: Box::new(HeuristicCompositionScorer),
         }
@@ -55,7 +55,7 @@ impl FullExtractor {
     /// Builder-style override for the face detector. Use to swap the stub for
     /// a real ONNX-backed detector once one is wired in.
     pub fn with_face_detector(mut self, fd: Box<dyn FaceDetector>) -> Self {
-        self.face = fd;
+        self.face = Some(fd);
         self
     }
 
@@ -105,7 +105,7 @@ impl FeatureExtractor for FullExtractor {
             .and_then(learned_aesthetic)
             .unwrap_or_else(|| self.aesthetic.score(thumb));
         let composition = self.composition.score(thumb);
-        let face = self.face.detect_with_detail(thumb, detail);
+        let face = self.face.as_ref().map(|fd| fd.detect_with_detail(thumb, detail));
 
         Ok(PhotoFeatures {
             photo_id: base.photo_id,
@@ -119,7 +119,7 @@ impl FeatureExtractor for FullExtractor {
             clip_embed,
             aesthetic: Some(aesthetic),
             composition: Some(composition),
-            face: Some(face),
+            face,
         })
     }
 }

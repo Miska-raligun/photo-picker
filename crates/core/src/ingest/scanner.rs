@@ -210,7 +210,7 @@ fn build_photo_ref(path: PathBuf, format: ImageFormat) -> Result<PhotoRef> {
     })
 }
 
-fn hash_prefix(path: &Path) -> Result<[u8; 16]> {
+pub fn hash_prefix(path: &Path) -> Result<[u8; 16]> {
     use std::io::Read;
     let mut file = fs::File::open(path).map_err(|e| Error::Io { path: path.to_path_buf(), source: e })?;
     let mut hasher = Sha256::new();

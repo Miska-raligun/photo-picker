@@ -35,9 +35,15 @@ if ($SmokeTest) {
     $dir = "$env:TEMP\PhotoPickTest"
     $setup = Start-Process $file.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Setup failed: $($setup.ExitCode)" }
+    $env:PHOTO_PICK_SMOKE = "1"
     $app = Start-Process "$dir/PhotoPick.exe" -PassThru
     try {
-        Start-Sleep 8
+        for ($n=0; $n -lt 60; $n++) {
+            Start-Sleep 1
+            $app.Refresh()
+            if ($app.HasExited -or $app.MainWindowTitle -eq 'PhotoPick - Ready') { break }
+        }
+        if ($app.MainWindowTitle -ne 'PhotoPick - Ready') { throw 'WebView did not render or connect to API' }
         Invoke-RestMethod http://127.0.0.1:27777/api/health
         if ($app.HasExited) { throw 'Host exited early' }
     } finally {

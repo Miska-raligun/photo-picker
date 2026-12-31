@@ -16,7 +16,7 @@ use crate::output::{
     DEFAULT_THUMB_LONG_EDGE, DEFAULT_THUMB_QUALITY,
 };
 use crate::scoring::{
-    attach_bursts, learned_aesthetic, select_top_k_per_composition, select_top_k_per_group,
+    attach_bursts, select_top_k_per_composition, select_top_k_per_group,
     CompositionPick, K2Policy, ScoringWeights, SelectedGroup, TechWeights,
 };
 use rayon::prelude::*;
@@ -279,24 +279,15 @@ impl Pipeline {
 
         let mut features: HashMap<PhotoId, PhotoFeatures> = HashMap::new();
         let mut to_extract: Vec<&PhotoRef> = Vec::with_capacity(photos.len());
-        let want_clip = self.cfg.enable_clip;
-        let want_face = self.cfg.enable_face;
+        let want_clip = cfg!(feature = "onnx") && self.cfg.enable_clip;
+        let want_face = cfg!(feature = "onnx") && self.cfg.enable_face;
         if let Some(c) = &cache {
             for p in &photos {
                 match c.get(&p.sha256_short, p.id) {
-                    Ok(Some(feat)) => {
-                        // Treat as a miss if the user asked for a feature the
-                        // cached row doesn't have — otherwise toggling CLIP /
-                        // face on after a no-model run would silently leave
-                        // the pipeline without the data it needs.
-                        let missing_clip = want_clip && feat.clip_embed.is_none();
-                        let missing_face = want_face && feat.face.is_none();
-                        if missing_clip || missing_face {
-                            to_extract.push(p);
-                        } else {
-                            features.insert(p.id, feat);
-                        }
-                    }
+                    Ok(Some(feat)) => match for_scan(feat, want_clip, want_face) {
+                        Some(f) => { features.insert(p.id, f); }
+                        None => to_extract.push(p),
+                    },
                     Ok(None) => to_extract.push(p),
                     Err(err) => {
                         tracing::warn!(path = %p.path.display(), %err, "cache lookup failed; will re-extract");
@@ -314,7 +305,7 @@ impl Pipeline {
         // 2b. Parallel feature extraction for cache misses.
         let clip_enabled;
         let extracted_pairs: Vec<(PhotoId, [u8; 16], PhotoFeatures)> = if to_extract.is_empty() {
-            clip_enabled = cache.is_some()
+            clip_enabled = want_clip && cache.is_some()
                 && features.values().any(|f| f.clip_embed.is_some());
             vec![]
         } else {
@@ -453,23 +444,8 @@ impl Pipeline {
         // resumes from the cache instead of starting over.
         check()?;
 
-        // 2c'. Learned aesthetic from the CLIP embedding. Fresh extractions
-        //      already carry it, but cache rows written by older builds hold
-        //      the heuristic value; the embedding is cached alongside, so
-        //      recomputing here (a 512-wide dot product) upgrades them without
-        //      a schema bump or a re-decode.
-        let mut learned_aes = 0usize;
-        for f in features.values_mut() {
-            if let Some(a) = f.clip_embed.as_deref().and_then(learned_aesthetic) {
-                f.aesthetic = Some(a);
-                learned_aes += 1;
-            }
-        }
-        tracing::info!(
-            learned = learned_aes,
-            heuristic = features.len() - learned_aes,
-            "aesthetic scores assigned"
-        );
+        // FullExtractor scores the full frame. clip_embed is a centre crop
+        // reserved for grouping; never recompute aesthetics from it here.
 
         // 2d. Optional adaptive-threshold bias: shifts CLIP thresholds based
         //     on the fraction of photos with a non-trivial face. Portrait
@@ -703,8 +679,33 @@ fn load_clip_pool(
     Ok(SessionPool::new(encoders))
 }
 
+// CLIP also changes the aesthetic scorer, so disabling it requires a
+// heuristic re-extraction. Face results can simply be masked in memory.
+fn for_scan(mut f: PhotoFeatures, clip: bool, face: bool) -> Option<PhotoFeatures> {
+    if f.clip_embed.is_some() != clip || (face && f.face.is_none()) {
+        return None;
+    }
+    if !face { f.face = None; }
+    Some(f)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cache_respects_model_switches_and_full_frame_score() {
+        let mut f = PhotoFeatures::hashes_only(PhotoId::new(), 0, 0);
+        f.aesthetic = Some(0.89);
+        f.clip_embed = Some(vec![0.0; 512]);
+        f.face = Some(Default::default());
+        assert!(for_scan(f.clone(), false, false).is_none());
+        let masked = for_scan(f.clone(), true, false).unwrap();
+        assert!(masked.face.is_none());
+        assert_eq!(masked.aesthetic, Some(0.89));
+        assert!(for_scan(masked, true, true).is_none());
+        f.clip_embed = None;
+        assert!(for_scan(f, true, true).is_none());
+    }
+
     use super::*;
     use image::{DynamicImage, RgbImage};
 

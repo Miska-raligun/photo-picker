@@ -188,6 +188,14 @@ fn artifacts_dir(source: &std::path::Path) -> PathBuf {
         .join(key)
 }
 
+// Pre-desktop runs stored both cache and reports at the same level.
+fn cache_root<'a>(output: &'a std::path::Path, id: &str) -> &'a std::path::Path {
+    if output.ends_with(std::path::Path::new("runs").join(id)) {
+        if let Some(root) = output.ancestors().nth(2) { return root; }
+    }
+    output
+}
+
 /// Kick off a scan in the blocking pool. Returns immediately with the run id;
 /// poll `/api/runs/{id}` to follow status.
 pub async fn scan(
@@ -243,14 +251,17 @@ pub async fn scan(
         .clone()
         .unwrap_or_else(|| artifacts_dir(&display_root));
 
-    let html_report_path = artifacts.join("report.html");
-    let report_path = artifacts.join("report.json");
+    let run_dir = artifacts.join("runs").join(&run_id);
+    tokio::fs::create_dir_all(&run_dir).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let html_report_path = run_dir.join("report.html");
+    let report_path = run_dir.join("report.json");
     let cache_path = artifacts.join(".cache.db");
 
     let record = RunRecord {
         id: run_id.clone(),
         root: display_root,
-        output: artifacts.clone(),
+        output: run_dir,
         in_place: true,
         status: RunStatus::Running,
         report: None,
@@ -926,7 +937,7 @@ pub async fn similar_photos(
         (
             target.sha256_short,
             others,
-            rec.output.join(".cache.db"),
+            cache_root(&rec.output, &rec.id).join(".cache.db"),
         )
     };
 
@@ -1127,7 +1138,7 @@ async fn serve_jpeg(
         let Some(p) = rec.photos.get(&pid) else {
             return (StatusCode::NOT_FOUND, "photo not in run").into_response();
         };
-        (p.clone(), rec.output.clone())
+        (p.clone(), cache_root(&rec.output, &rec.id).to_owned())
     };
 
     // Disk thumb cache (populated by the pipeline during scan). Hits skip the
@@ -1537,7 +1548,7 @@ pub async fn apply(
     // Resolve photo ids to paths under the lock, then release before doing
     // I/O. We snapshot the run's `root` too so the off-lock safety check
     // can verify each path canonicalizes to something under that root.
-    let (resolved, run_root, run_output): (Vec<(String, PathBuf)>, PathBuf, PathBuf) = {
+    let (resolved, run_root, run_output): (Vec<(String, PathBuf, [u8; 16])>, PathBuf, PathBuf) = {
         let guard = state.runs.lock().await;
         let Some(rec) = guard.get(&run_id) else {
             return (StatusCode::NOT_FOUND, "run not found").into_response();
@@ -1549,7 +1560,7 @@ pub async fn apply(
             };
             let pid = photo_pick_core::ingest::PhotoId(uuid);
             match rec.photos.get(&pid) {
-                Some(p) => out.push((id_str.clone(), p.path.clone())),
+                Some(p) => out.push((id_str.clone(), p.path.clone(), p.sha256_short)),
                 None => {
                     return (
                         StatusCode::BAD_REQUEST,
@@ -1574,7 +1585,7 @@ pub async fn apply(
         let mut deleted_ids: Vec<String> = Vec::new();
         let mut failed: Vec<ApplyFailure> = Vec::new();
         let mut would_delete: Vec<ApplyTarget> = Vec::new();
-        for (id, path) in &resolved {
+        for (id, path, expected) in &resolved {
             // Safety check: refuse anything that escapes the run's source
             // root (e.g. attacker-planted symlink to /etc/shadow). Failures
             // here record-and-skip rather than abort so the rest of the
@@ -1599,6 +1610,15 @@ pub async fn apply(
                         canon.display(),
                         canonical_root.display()
                     ),
+                });
+                continue;
+            }
+            // Preview and execution verify independently, including after restart.
+            if *expected == [0; 16] || photo_pick_core::ingest::hash_prefix(path).ok() != Some(*expected) {
+                failed.push(ApplyFailure {
+                    photo_id: id.clone(),
+                    path: path.clone(),
+                    error: "File changed, unreadable or missing scan hash. Rescan before deleting.".into(),
                 });
                 continue;
             }
@@ -1645,8 +1665,8 @@ pub async fn apply(
                 .filter_map(|did| {
                     resolved
                         .iter()
-                        .find(|(rid, _)| rid == did)
-                        .map(|(_, rpath)| DeletedItem {
+                        .find(|(rid, _, _)| rid == did)
+                        .map(|(_, rpath, _)| DeletedItem {
                             photo_id: did,
                             path: rpath.as_path(),
                         })

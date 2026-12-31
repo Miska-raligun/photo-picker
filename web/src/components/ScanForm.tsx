@@ -46,10 +46,10 @@ export function ScanForm({ onScanStarted, compact = false }: Props) {
   const effectiveSource = explicitFiles ? explicitFiles.sourceDir : root;
 
   return (
-    <div className={cn("w-full", compact ? "" : "max-w-2xl mx-auto")}>
+    <div className={cn("w-full", compact ? "" : "max-w-2xl")}>
       <div
         className={cn(
-          "flex items-center gap-1.5 rounded-full border bg-card shadow-sm transition-shadow focus-within:shadow-md focus-within:border-primary/40",
+          "flex items-center gap-1.5 rounded-lg border bg-card text-card-foreground shadow-sm transition-shadow focus-within:shadow-md focus-within:border-primary/40",
           compact ? "px-2 py-1.5" : "px-3 py-2.5"
         )}
       >
@@ -72,15 +72,16 @@ export function ScanForm({ onScanStarted, compact = false }: Props) {
               : m.scanForm.sourcePlaceholder
           }
           className={cn(
-            "flex-1 bg-transparent outline-none font-mono min-w-0 placeholder:text-muted-foreground/70",
-            compact ? "text-sm" : "text-sm sm:text-base"
+            "flex-1 bg-transparent outline-none min-w-0 placeholder:text-muted-foreground/70",
+            compact ? "text-sm" : "text-sm"
           )}
         />
         <Button
           type="button"
-          variant="ghost"
+          variant="secondary"
           size="sm"
           className="shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label={m.scanForm.browse}
           onClick={() => setBrowseOpen(true)}
         >
           <FolderOpen className="h-4 w-4" />
@@ -88,9 +89,10 @@ export function ScanForm({ onScanStarted, compact = false }: Props) {
         </Button>
         <Button
           type="button"
+          disabled={!root.trim() && !explicitFiles}
           onClick={createTask}
           size={compact ? "sm" : "default"}
-          className="rounded-full shrink-0"
+          className="rounded-lg shrink-0"
         >
           {m.scanForm.createTask}
           <ArrowRight className="h-4 w-4" />

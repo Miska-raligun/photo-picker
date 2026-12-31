@@ -31,7 +31,7 @@ const enMessages = {
       title: "New task",
       source: "Source",
       sourceDesc: "Folder of photos to cull, or a hand-picked subset.",
-      sourcePlaceholder: "/path/to/shoot  (or /mnt/c/... in WSL)",
+      sourcePlaceholder: "Paste a folder path",
       photosSelected: (n: number) =>
         `${n} ${n === 1 ? "photo" : "photos"} selected`,
       output: "Output directory (optional)",
@@ -642,7 +642,7 @@ export const messages: Record<Lang, Messages> = {
       title: "新建任务",
       source: "源目录",
       sourceDesc: "要筛选的照片所在文件夹，或手动挑选其中若干张。",
-      sourcePlaceholder: "/path/to/shoot（WSL 用 /mnt/c/... 格式）",
+      sourcePlaceholder: "粘贴照片文件夹路径",
       photosSelected: (n: number) => `已选 ${n} 张`,
       output: "输出目录（可选）",
       outputDesc: "存放报告和缓存的目录。**留空则自动启用原地模式**：不在外部生成 picked/ 文件夹，可在结果页直接删除源目录里被拒的照片。",
