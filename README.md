@@ -24,6 +24,10 @@ React UI.
 Everything runs on your machine. No upload, no cloud, no telemetry —
 except the explicit VLM calls you trigger with your own key.
 
+## Download
+
+Latest release: [v0.16.1](https://github.com/Miska-raligun/photo-picker/releases/tag/v0.16.1) — Windows installers (`PhotoPick-Lite-0.16.1-x64.exe` / `PhotoPick-Models-0.16.1-x64.exe`), plus Linux and macOS (Apple Silicon) tarballs, are on the [Releases](https://github.com/Miska-raligun/photo-picker/releases) page, each with a `.sha256` checksum file.
+
 ## What it does
 
 - **Stage A — bursts**: groups photos taken close in time whose visual
