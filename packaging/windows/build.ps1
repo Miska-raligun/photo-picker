@@ -21,7 +21,7 @@ $icon = [Drawing.Icon]::FromHandle($bmp.GetHicon())
 $stream = [IO.File]::Create("$PSScriptRoot/PhotoPick.ico")
 $icon.Save($stream)
 $stream.Dispose()
-dotnet publish packaging/windows/PhotoPick.csproj -c Release -o $dest
+
 Get-ChildItem target/release,target/release/build -Filter '*.dll' | Copy-Item -Destination $dest -Force
 Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile staging/WebViewSetup.exe
 $sig = Get-AuthenticodeSignature staging/WebViewSetup.exe
@@ -29,14 +29,20 @@ if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Micros
 $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (!(Test-Path $compiler)) { choco install innosetup -y --no-progress }
 & $compiler "/DAppVersion=$version" packaging/windows/installer.iss
-$file = Get-Item "staging/PhotoPick-Setup-$version-x64.exe"
+& $compiler "/DAppVersion=$version" "/DModels=1" packaging/windows/installer.iss
+$file = Get-Item "staging/PhotoPick-Lite-$version-x64.exe"
+$models = Get-Item "staging/PhotoPick-Models-$version-x64.exe"
+Write-Host "Lite bytes $($file.Length), bundled bytes $($models.Length)"
+"$( (Get-FileHash $models).Hash )  $($models.Name)" | Set-Content "$models.sha256" -Encoding ascii
 "$( (Get-FileHash $file).Hash )  $($file.Name)" | Set-Content "$file.sha256" -Encoding ascii
 if ($SmokeTest) {
     $dir = "$env:TEMP\PhotoPickTest"
     $setup = Start-Process $file.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
     if ($setup.ExitCode -ne 0) { throw "Setup failed: $($setup.ExitCode)" }
+    if (Test-Path "$dir/models/*.onnx") { throw 'Unexpected bundled model in Lite' }
+    if (Test-Path "$dir/coreclr.dll") { throw 'Unexpected .NET runtime' }
     $env:PHOTO_PICK_SMOKE = "1"
-    $app = Start-Process "$dir/PhotoPick.exe" -PassThru
+    $app = Start-Process "$dir/photo-pick-server.exe" -PassThru
     try {
         for ($n=0; $n -lt 60; $n++) {
             Start-Sleep 1
@@ -51,6 +57,9 @@ if ($SmokeTest) {
         if (!$app.WaitForExit(15000)) { $app.Kill($true); throw 'App did not close cleanly' }
     }
     if (Get-Process photo-pick-server -ErrorAction SilentlyContinue) { throw 'Orphaned service' }
+    # Upgrade in place, retaining the path used by MCP.
+    $setup = Start-Process $models.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
+    if ($setup.ExitCode -ne 0 -or @(Get-ChildItem "$dir/models/*.onnx").Count -ne 3) { throw 'Model bundle upgrade failed' }
     # Exercise the installed binary in MCP mode, without an open desktop.
     $env:PHOTO_PICK_MCP_ROOTS = Join-Path $env:TEMP 'PhotoPickFixture'
     New-Item -ItemType Directory -Force $env:PHOTO_PICK_MCP_ROOTS | Out-Null
@@ -69,5 +78,5 @@ if ($SmokeTest) {
     }
     Write-Host "MCP received score $($data.photos[0].score)"
     Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait
-    if (Test-Path "$dir/PhotoPick.exe") { throw 'Uninstall failed' }
+    if (Test-Path "$dir/photo-pick-server.exe") { throw 'Uninstall failed' }
 }

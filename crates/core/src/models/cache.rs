@@ -44,40 +44,45 @@ pub fn cache_dir() -> Result<PathBuf> {
 /// Ensure the model is present in the local cache and matches its declared
 /// SHA-256, downloading if necessary. Returns the absolute path to the file.
 pub fn ensure_model(desc: &ModelDescriptor) -> Result<PathBuf> {
-    let dir = cache_dir()?;
-    let path = dir.join(desc.filename);
+    let path = cache_dir()?.join(desc.filename);
+    if let Some(found) = find_verified(desc, &path) {
+        return Ok(found);
+    }
 
-    if path.exists() {
-        if verify_sha256(&path, desc.sha256_hex)? {
-            tracing::debug!(model = desc.name, path = %path.display(), "cache hit");
-            return Ok(path);
+    // Desktop and MCP can request the same model concurrently. Never let
+    // another process observe partial bytes or discard a known-good file.
+    let tmp = path.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+    let result = (|| {
+        download(desc.url, &tmp)?;
+        if !verify_sha256(&tmp, desc.sha256_hex)? {
+            return Err(Error::Config(format!("{}: SHA-256 mismatch", desc.name)));
         }
-        tracing::warn!(
-            model = desc.name,
-            "cached file failed checksum; redownloading"
-        );
-        fs::remove_file(&path).map_err(|e| Error::Io { path: path.clone(), source: e })?;
-    }
-
-    tracing::info!(
-        model = desc.name,
-        size_mb = desc.size_bytes / 1_048_576,
-        "downloading from {}",
-        desc.url
-    );
-    download(desc.url, &path)?;
-
-    if !verify_sha256(&path, desc.sha256_hex)? {
-        fs::remove_file(&path).ok();
-        return Err(Error::Config(format!(
-            "{}: SHA-256 mismatch after download (file may be corrupted or descriptor outdated)",
-            desc.name
-        )));
-    }
-    Ok(path)
+        if let Some(found) = find_verified(desc, &path) {
+            return Ok(found);
+        }
+        fs::rename(&tmp, &path).map_err(|source| Error::Io { path: path.clone(), source })?;
+        Ok(path)
+    })();
+    let _ = fs::remove_file(tmp);
+    result
 }
 
-fn download(url: &str, dest: &Path) -> Result<()> {
+fn find_verified(desc: &ModelDescriptor, path: &Path) -> Option<PathBuf> {
+    let valid = |p: &Path| p.is_file() && verify_sha256(p, desc.sha256_hex).unwrap_or(false);
+    if valid(path) { return Some(path.to_owned()); }
+    // Existing 0.15 installations and offline bundles keep their models here.
+    if std::env::var_os("PHOTO_PICK_MODELS_DIR").is_none() {
+        let bundled = std::env::current_exe().ok()?.parent()?.join("models").join(desc.filename);
+        if valid(&bundled) { return Some(bundled); }
+    }
+    None
+}
+
+pub fn present(desc: &ModelDescriptor) -> bool {
+    cache_dir().ok().and_then(|p| find_verified(desc, &p.join(desc.filename))).is_some()
+}
+
+fn download(url: &str, tmp: &Path) -> Result<()> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(900)))
         .build()
@@ -87,21 +92,20 @@ fn download(url: &str, dest: &Path) -> Result<()> {
         .call()
         .map_err(|e| Error::Config(format!("download {url} failed: {e}")))?;
 
-    let tmp = dest.with_extension("part");
-    let mut out = fs::File::create(&tmp).map_err(|e| Error::Io { path: tmp.clone(), source: e })?;
+    let mut out = fs::OpenOptions::new().create_new(true).write(true).open(tmp).map_err(|e| Error::Io { path: tmp.to_owned(), source: e })?;
     let mut reader = resp.body_mut().as_reader();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buf).map_err(|e| Error::Io { path: tmp.clone(), source: e })?;
+        let n = reader.read(&mut buf).map_err(|e| Error::Io { path: tmp.to_owned(), source: e })?;
         if n == 0 {
             break;
         }
-        out.write_all(&buf[..n]).map_err(|e| Error::Io { path: tmp.clone(), source: e })?;
+        out.write_all(&buf[..n]).map_err(|e| Error::Io { path: tmp.to_owned(), source: e })?;
     }
-    out.flush().map_err(|e| Error::Io { path: tmp.clone(), source: e })?;
-    drop(out);
+    out.flush().map_err(|e| Error::Io { path: tmp.to_owned(), source: e })?;
 
-    fs::rename(&tmp, dest).map_err(|e| Error::Io { path: dest.to_path_buf(), source: e })?;
+
+    out.sync_all().map_err(|source| Error::Io { path: tmp.to_owned(), source })?;
     Ok(())
 }
 

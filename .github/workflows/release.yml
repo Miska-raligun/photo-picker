@@ -160,3 +160,26 @@ jobs:
           # Manual runs already generated notes in create-release; doing it
           # again here would append them once per matrix job.
           generate_release_notes: ${{ github.event_name != 'workflow_dispatch' }}
+
+  desktop:
+    uses: ./.github/workflows/windows-desktop.yml
+    permissions:
+      contents: read
+  publish-desktop:
+    needs: [desktop, build]
+    if: ${{ !cancelled() && needs.desktop.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: PhotoPick-*
+          merge-multiple: true
+          path: bundles
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          fail_on_unmatched_files: true
+          files: |
+            bundles/*.exe
+            bundles/*.sha256
+            bundles/*.ppk

@@ -1,3 +1,8 @@
+#![cfg_attr(all(windows,feature="desktop"),windows_subsystem="windows")]
+#[cfg(all(windows,feature="desktop"))]
+mod desktop;
+#[cfg(any(test,all(windows,feature="desktop")))]
+mod update;
 mod mcp;
 use anyhow::Result;
 use photo_pick_server::{router, AppState};
@@ -11,6 +16,15 @@ async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "mcp") {
         return mcp::run(&args[1..]).await;
+    }
+
+    #[cfg(all(windows,feature="desktop"))]
+    if args.is_empty() || args[0]=="--desktop" {
+        if let Err(e)=desktop::run().await{
+            desktop::message(&e.to_string());
+            return Err(e);
+        }
+        return Ok(());
     }
 
     // Silence rawler's "Decoder has no preview image support" WARNs — we treat
@@ -56,9 +70,6 @@ async fn main() -> Result<()> {
             return Err(anyhow::anyhow!("bind {addr}: {e}"));
         }
     };
-    if std::env::var_os("PHOTO_PICK_DESKTOP").is_some() {
-        println!("PHOTO_PICK_READY");
-    }
     println!("photo-pick server listening on http://{addr}");
     // Graceful shutdown on Ctrl+C / SIGTERM: stop accepting connections, let
     // in-flight requests finish, flip every scan's cancellation flag so
@@ -74,11 +85,6 @@ async fn main() -> Result<()> {
 }
 
 async fn shutdown_signal() {
-    // The desktop host owns the write end. EOF also covers a crashed host.
-    if std::env::var_os("PHOTO_PICK_DESKTOP").is_some() {
-        let _ = tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())).await;
-        return;
-    }
     let ctrl_c = async {
         tokio::signal::ctrl_c().await.expect("install Ctrl+C handler");
     };

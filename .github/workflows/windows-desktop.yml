@@ -1,7 +1,8 @@
 name: Windows desktop
 on:
   push:
-    branches: [desktop/windows, feature/photo-companion]
+    branches: [desktop/windows, feature/photo-companion, feature/lite-update]
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,17 +36,41 @@ jobs:
         run: |
           rm -f .cargo/config.toml
           mkdir -p target/release/build/{examples,deps}
-          cargo build --locked --release -p photo-pick-server --features onnx-download
+          cargo build --locked --release -p photo-pick-server --features onnx-download,desktop
           bash scripts/fetch_models.sh staging/photo-pick/models
           cp target/release/photo-pick-server.exe staging/photo-pick/
           cp -r LICENSES staging/photo-pick/
+      - name: Build full update and delta against last compatible stable release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p previous
+          tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName' | awk -v current="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" '$0!=current && !found {print;found=1}')
+          if [[ -n "$tag" && "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            if grep -q '^update-windows-x64-full-' <<<"$assets"; then
+              gh release download "$tag" --pattern 'update-windows-x64-full-*.ppk' --dir previous
+            fi
+          fi
+          python packaging/windows/delta.py staging previous
       - name: Package and smoke-test installer
         shell: pwsh
         run: ./packaging/windows/build.ps1 -SmokeTest
       - uses: actions/upload-artifact@v4
         with:
-          name: PhotoPick-Windows-x64
-          path: staging/PhotoPick-Setup*.exe*
+          name: PhotoPick-Lite-Windows-x64
+          path: staging/PhotoPick-Lite-*.exe*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoPick-Models-Windows-x64
+          path: staging/PhotoPick-Models-*.exe*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoPick-Updates
+          path: staging/*.ppk
           if-no-files-found: error
   tests:
     runs-on: ubuntu-latest

@@ -1227,6 +1227,21 @@ pub async fn list_providers() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "providers": providers }))
 }
 
+/// Verify existing model files on a blocking worker. Never trigger a download here.
+pub async fn model_status() -> Json<serde_json::Value> {
+    #[cfg(feature="onnx")]
+    {
+        use photo_pick_core::models::{cache::present,clip::CLIP_VIT_B32_VISION};
+        use photo_pick_core::scoring::{face_yunet::OCEC_EYE_STATE,face_yunet::YUNET_FACE};
+        return Json(tokio::task::spawn_blocking(||serde_json::json!({
+            "clip":present(&CLIP_VIT_B32_VISION),
+            "face":present(&YUNET_FACE) && present(&OCEC_EYE_STATE)
+        })).await.unwrap_or_default());
+    }
+    #[cfg(not(feature="onnx"))]
+    Json(serde_json::Value::Null)
+}
+
 /// Server version + environment snapshot. Useful for bug reports — drop it
 /// into an issue and we instantly know which build, which providers, and
 /// where artifacts live.

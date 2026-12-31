@@ -50,6 +50,7 @@ export interface Bridge {
 }
 
 export const api = {
+  modelStatus: () => request<{clip:boolean; face:boolean} | null>("/api/models/status"),
   bridge: () => request<Bridge>("/api/companion"),
   askKagura: (run: string) => request("/api/companion", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run }),

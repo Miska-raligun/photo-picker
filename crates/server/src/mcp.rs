@@ -192,12 +192,6 @@ fn stdio(kagura: bool) -> Result<()> {
 }
 
 pub async fn run(args: &[String]) -> Result<()> {
-    if std::env::var_os("PHOTO_PICK_MODELS_DIR").is_none() {
-        let models = std::env::current_exe()?.parent().unwrap().join("models");
-        if models.is_dir() {
-            std::env::set_var("PHOTO_PICK_MODELS_DIR", models);
-        }
-    }
     match args {
         [] => stdio(false),
         [flag] if flag == "--kagura" => stdio(true),

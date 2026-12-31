@@ -9,21 +9,35 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 AppMutex=Local\PhotoPickStudio
 SetupIconFile=PhotoPick.ico
-UninstallDisplayIcon={app}\PhotoPick.exe
+UninstallDisplayIcon={app}\photo-pick-server.exe
 OutputDir=..\..\staging
-OutputBaseFilename=PhotoPick-Setup-{#AppVersion}-x64
-Compression=lzma2/fast
+#ifdef Models
+OutputBaseFilename=PhotoPick-Models-{#AppVersion}-x64
+#else
+OutputBaseFilename=PhotoPick-Lite-{#AppVersion}-x64
+#endif
+Compression=lzma2/max
+SolidCompression=yes
 WizardStyle=modern
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
+[InstallDelete]
+; Only the superseded managed entrypoint. Never delete a model or user folder.
+Type: files; Name: "{app}\PhotoPick.exe"
 [Files]
-Source: "..\..\staging\photo-pick\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "PhotoPick.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\staging\photo-pick\photo-pick-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\staging\photo-pick\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\..\staging\photo-pick\LICENSES\*"; DestDir: "{app}\LICENSES"; Flags: ignoreversion recursesubdirs
+#ifdef Models
+Source: "..\..\staging\photo-pick\models\*.onnx"; DestDir: "{app}\models"; Flags: ignoreversion
+#endif
 Source: "..\..\staging\WebViewSetup.exe"; Flags: dontcopy
 [Icons]
-Name: "{autoprograms}\PhotoPick"; Filename: "{app}\PhotoPick.exe"
-Name: "{autodesktop}\PhotoPick"; Filename: "{app}\PhotoPick.exe"; Tasks: desktopicon
+Name: "{autoprograms}\PhotoPick"; Filename: "{app}\photo-pick-server.exe"; IconFilename: "{app}\PhotoPick.ico"
+Name: "{autodesktop}\PhotoPick"; Filename: "{app}\photo-pick-server.exe"; IconFilename: "{app}\PhotoPick.ico"; Tasks: desktopicon
 [Run]
-Filename: "{app}\PhotoPick.exe"; Description: "{cm:LaunchProgram,PhotoPick}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\photo-pick-server.exe"; Description: "{cm:LaunchProgram,PhotoPick}"; Flags: postinstall nowait skipifsilent
 [Code]
 function HasWebView: Boolean;
 var

@@ -73,6 +73,13 @@ export function TaskConfigDialog({
   // dHash structural gate on Stage B merges. 0 = off (CLIP-only, legacy).
   const [stageBStructuralMax, setStageBStructuralMax] = useState(16);
   const [enableClip, setEnableClip] = useState(initial.enable_clip);
+  const [models, setModels] = useState<{ clip: boolean; face: boolean } | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    api.modelStatus().then(status => { if (!cancelled) setModels(status); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open]);
   const [enableFace, setEnableFace] = useState(initial.enable_face);
   const [adaptiveThresholds, setAdaptiveThresholds] = useState(initial.adaptive_thresholds);
   // Remembered across scans: once the user opts into their learned weights
@@ -213,6 +220,16 @@ export function TaskConfigDialog({
             </div>
           </div>
 
+          {models && ((enableClip && !models.clip) || (enableFace && !models.face)) && (
+            <div className="rounded-xl bg-muted text-sm p-3 space-y-2">
+              <p>{lang === "zh" ? "首次使用会下载所需模型并在本机缓存。照片不会随下载上传。" : "First use downloads missing models. Photos stay local."}</p>
+              <p>{enableClip && !models.clip && "CLIP · 85 MiB　"}{enableFace && !models.face && "YuNet + OCEC · 0.7 MiB"}</p>
+              <Button type="button" size="sm" variant="outline" onClick={() => {
+                if (!models.clip) setEnableClip(false);
+                if (!models.face) setEnableFace(false);
+              }}>{lang === "zh" ? "本次仅用已有模型" : "Use installed models only"}</Button>
+            </div>
+          )}
           {/* Presets — the friendly path for the common case. */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">

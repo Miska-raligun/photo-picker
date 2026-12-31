@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Aperture, Search, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
+import { Download, Aperture, Search, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
 import { useBridge } from "./components/Companion";
 import { Rangefinder } from "./components/Rangefinder";
 import { ScanForm } from "./components/ScanForm";
@@ -331,6 +331,7 @@ export default function App() {
     if (runId) setDetailRunId(runId);
   }
 
+  const host = window as Window & { photoPickDesktop?: boolean; ipc?: { postMessage: (message: string) => void } };
   const hasRuns = runs.length > 0;
   const zh = lang === "zh";
   const visibleRuns = runs.filter(r =>
@@ -360,6 +361,11 @@ export default function App() {
             <ModeSwitch mode={mode} onChange={setMode} />
             <div className="flex items-center gap-1 ml-auto">
               {version && <span className="hidden md:inline text-xs text-muted-foreground font-mono mr-3">v{version}</span>}
+              {host.photoPickDesktop && <Button data-update variant="ghost" size="sm"
+                title={zh ? "检查更新" : "Check for updates"}
+                onClick={() => host.ipc?.postMessage("check-update")}>
+                <Download className="size-4" /><span className="hidden lg:inline">{zh ? "检查更新" : "Check for updates"}</span>
+              </Button>}
               <ThemeToggle />
               <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(true)}
                 className="text-muted-foreground hover:text-foreground" aria-label={m.common.settings}>
