@@ -177,7 +177,10 @@
   position:relative;display:flex;align-items:center;min-height:398px;border:var(--line);border-radius:21px;
   box-shadow:0 6px var(--ink);overflow:hidden;padding:35px 4% 65px;isolation:isolate}
 .shoot::before {content:"";position:absolute;right:-1%;top:-68px;width:64%;height:132px;border-bottom:3px solid #543426;border-radius:50%;z-index:-1;transform:rotate(-4deg)}
-.bridge-indicator {position:absolute;bottom:13px;left:4%;font-weight:800;font-size:13px;color:var(--ink);display:flex;align-items:center;gap:7px}
+.club-setup {position:absolute;bottom:11px;left:4%;display:flex;gap:18px;z-index:2;color:var(--ink);font-size:13px;font-weight:800}
+.club-setup button {cursor:pointer}
+.club-setup button:hover {text-decoration:underline}
+.bridge-indicator {font-weight:800;font-size:13px;color:var(--ink);display:flex;align-items:center;gap:7px}
 .bridge-indicator::before {content:"";border:2px solid var(--ink);border-radius:50%;width:13px;height:13px;background:#e3cfb6}
 .bridge-indicator[data-online=true]::before {background:#37d584}
 .shoot-copy {width:61%;padding:30px 3%;color:var(--ink);background:#fff4d6;border:var(--line);border-radius:18px;box-shadow:0 6px #261510,inset 0 -8px #efd094;position:relative}

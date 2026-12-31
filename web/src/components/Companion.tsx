@@ -33,7 +33,7 @@ export function Companion({ run, bridge }: { run: string; bridge?: Bridge }) {
     : (zh ? "等待发送" : "Queued") + (bridge?.cooldown ? " · " + bridge.cooldown + "s" : "");
   async function ask() {
     if (!bridge?.online) {
-      toast.info(zh ? "请先在 Kagura 中启动 PhotoPick MCP（mcp --kagura）" : "Start PhotoPick MCP in Kagura with mcp --kagura.");
+      window.dispatchEvent(new Event("photopick-connect"));
       return;
     }
     setBusy(true);

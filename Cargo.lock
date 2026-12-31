@@ -3114,7 +3114,7 @@ dependencies = [
 
 [[package]]
 name = "photo-pick"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "photo-pick-core"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "photo-pick-server"
-version = "0.16.0"
+version = "0.16.1"
 dependencies = [
  "anyhow",
  "axum",

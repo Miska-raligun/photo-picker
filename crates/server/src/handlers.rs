@@ -1227,6 +1227,28 @@ pub async fn list_providers() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "providers": providers }))
 }
 
+/// Accept only a fixed model set, never client-provided paths or URLs.
+pub async fn install_models(Json(()): Json<()>) -> Result<Json<serde_json::Value>, StatusCode> {
+    #[cfg(feature = "onnx")]
+    {
+        use photo_pick_core::models::{cache::ensure_model, clip::CLIP_VIT_B32_VISION};
+        use photo_pick_core::scoring::face_yunet::{OCEC_EYE_STATE, YUNET_FACE};
+        static INSTALL: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = INSTALL.try_acquire().map_err(|_| StatusCode::CONFLICT)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            for model in [YUNET_FACE, OCEC_EYE_STATE, CLIP_VIT_B32_VISION] {
+                if let Err(error) = ensure_model(&model) {
+                    tracing::warn!(%error, "model installation failed");
+                }
+            }
+        }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(model_status().await)
+    }
+    #[cfg(not(feature = "onnx"))]
+    Err(StatusCode::NOT_IMPLEMENTED)
+}
+
 /// Verify existing model files on a blocking worker. Never trigger a download here.
 pub async fn model_status() -> Json<serde_json::Value> {
     #[cfg(feature="onnx")]

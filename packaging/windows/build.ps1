@@ -42,6 +42,8 @@ if ($SmokeTest) {
     if (Test-Path "$dir/models/*.onnx") { throw 'Unexpected bundled model in Lite' }
     if (Test-Path "$dir/coreclr.dll") { throw 'Unexpected .NET runtime' }
     $env:PHOTO_PICK_SMOKE = "1"
+    # Verify the model endpoint against staged files without using the network.
+    $env:PHOTO_PICK_MODELS_DIR = (Resolve-Path "$dest/models").Path
     $app = Start-Process "$dir/photo-pick-server.exe" -PassThru
     try {
         for ($n=0; $n -lt 60; $n++) {
@@ -53,6 +55,7 @@ if ($SmokeTest) {
         Invoke-RestMethod http://127.0.0.1:27777/api/health
         if ($app.HasExited) { throw 'Host exited early' }
     } finally {
+        Remove-Item Env:PHOTO_PICK_MODELS_DIR
         $null = $app.CloseMainWindow()
         if (!$app.WaitForExit(15000)) { $app.Kill($true); throw 'App did not close cleanly' }
     }

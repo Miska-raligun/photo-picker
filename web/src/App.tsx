@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Aperture, Search, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
+import { Setup } from "./components/Setup";
 import { useBridge } from "./components/Companion";
 import { Rangefinder } from "./components/Rangefinder";
 import { ScanForm } from "./components/ScanForm";
@@ -380,9 +381,7 @@ export default function App() {
             <>
               <section className={hasRuns ? "shoot compact" : "shoot"}>
                 <Rangefinder />
-                <div className="bridge-indicator" data-online={!!bridge?.online} title="mcp --kagura">
-                  {bridge?.online ? (zh ? "神乐在线" : "Kagura online") : (zh ? "神乐未连接" : "Kagura offline")}
-                </div>
+                <Setup online={bridge?.online} />
                 <div className="shoot-copy">
                   <div className="eyebrow">{zh ? "★　放课后摄影部" : "★　PHOTO CLUB"}</div>
                   <h1>{zh ? "今天拍了什么？" : "What did you shoot?"}</h1>

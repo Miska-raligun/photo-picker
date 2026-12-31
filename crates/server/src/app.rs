@@ -20,6 +20,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/reveal", get(handlers::reveal))
         .route("/api/scan", post(handlers::scan))
         .route("/api/models/status", get(crate::handlers::model_status))
+        .route("/api/models/install", post(handlers::install_models))
         .route("/api/info", get(handlers::info))
         .route("/api/companion", get(crate::companion::status).post(crate::companion::ask))
         .route("/api/health", get(handlers::health))

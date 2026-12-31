@@ -87,17 +87,32 @@ pub async fn run() -> Result<()> {
         r#"if(location.origin+'/'==='{}') {{
       document.cookie='photo_pick_token={}; Path=/api; SameSite=Strict';
       window.photoPickDesktop=true;
+      window.photoPickExe={};
     }}"#,
-        ORIGIN, token
+        ORIGIN, token, serde_json::to_string(&std::env::current_exe()?)?
     );
     if std::env::var("PHOTO_PICK_SMOKE").as_deref() == Ok("1") {
         init.push_str(
             r#"
         addEventListener('DOMContentLoaded',async()=>{
             if (!(await fetch('/api/info')).ok) return;
-            const id=setInterval(()=>{if(document.querySelector('.studio-nav [data-update]')){
-                clearInterval(id);window.ipc.postMessage('ready');
-            }},100);
+            const result=await fetch('/api/models/install',{
+                method:'POST',headers:{'Content-Type':'application/json'},body:'null'
+            });
+            const models=await result.json();
+            if (!models.clip || !models.face) return;
+            const id=setInterval(()=>{
+                const config=document.querySelector('textarea[aria-label="mcp.json"]');
+                if (!config) {
+                    document.querySelector('.bridge-indicator')?.click();
+                    return;
+                }
+                const server=JSON.parse(config.value).mcpServers.photopick;
+                if (server.command===window.photoPickExe && server.wake && !server.env &&
+                    server.args.join(' ')==='mcp --kagura' && document.querySelector('.studio-nav [data-update]')) {
+                    clearInterval(id);window.ipc.postMessage('ready');
+                }
+            },200);
         });"#,
         );
     }

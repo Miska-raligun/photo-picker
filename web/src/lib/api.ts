@@ -50,6 +50,9 @@ export interface Bridge {
 }
 
 export const api = {
+  installModels: () => request<{clip:boolean; face:boolean}>("/api/models/install", {
+    method: "POST", headers: { "content-type": "application/json" }, body: "null",
+  }),
   modelStatus: () => request<{clip:boolean; face:boolean} | null>("/api/models/status"),
   bridge: () => request<Bridge>("/api/companion"),
   askKagura: (run: string) => request("/api/companion", {
