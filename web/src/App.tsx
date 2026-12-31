@@ -373,9 +373,9 @@ export default function App() {
               <section className={hasRuns ? "shoot compact" : "shoot"}>
                 <Rangefinder />
                 <div className="shoot-copy">
-                  <div className="eyebrow">RAW　 /　 JPEG</div>
-                  <h1>{zh ? "从这一组，选出好照片。" : "Find your best frames."}</h1>
-                  {!hasRuns && <p>{zh ? "选择文件夹或多张照片。在本机完成连拍分组、清晰度分析和初选。" :
+                  <div className="eyebrow">{zh ? "★　放课后摄影部" : "★　PHOTO CLUB"}</div>
+                  <h1>{zh ? "今天拍了什么？" : "What did you shoot?"}</h1>
+                  {!hasRuns && <p>{zh ? "选个文件夹，一起挑出喜欢的照片吧！" :
                     "Choose a folder or individual photos. Group bursts and compare sharpness locally."}</p>}
                   <ScanForm onScanStarted={handleScanStarted} compact={hasRuns} />
                 </div>
@@ -383,9 +383,9 @@ export default function App() {
               {!hasRuns ? (
                 <div className="workflow">
                   {(zh ? [
-                    ["导入原片", "支持 JPEG 和 RAW，可直接粘贴本地路径。"],
-                    ["复核推荐", "按连拍和构图分组，逐组比较细节并调整保留项。"],
-                    ["导出精选", "扫描不会改动原片。确认后再导出或移入回收站。"]
+                    ["放进照片", "支持 JPEG 和 RAW，可直接粘贴本地路径。"],
+                    ["挑挑看", "连拍和相似构图会自动分组，喜欢哪张由你定。"],
+                    ["带走精选", "扫描不会改动原片。确认后再导出或移入回收站。"]
                   ] : [
                     ["Import originals", "Browse JPEG and RAW files or paste a local path."],
                     ["Review picks", "Compare similar frames in each burst and refine your selection."],
