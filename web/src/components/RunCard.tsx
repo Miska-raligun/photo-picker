@@ -19,7 +19,8 @@ import { toast } from "sonner";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
+import { Companion } from "./Companion";
+import { api, type Bridge } from "@/lib/api";
 import { useM } from "@/lib/i18n";
 import type { RunProgress, RunRecord } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -51,11 +52,12 @@ function formatEta(sec: number): string {
 
 interface Props {
   run: RunRecord;
+  bridge?: Bridge;
   progress?: RunProgress | null;
   onOpenDetail: () => void;
 }
 
-export function RunCard({ run, progress, onOpenDetail }: Props) {
+export function RunCard({ run, progress, onOpenDetail, bridge }: Props) {
   const m = useM();
   const state = run.status.state;
   const error = state === "failed" ? run.status.error : null;
@@ -274,7 +276,8 @@ export function RunCard({ run, progress, onOpenDetail }: Props) {
         )}
 
         {state === "completed" && (
-          <div className="flex justify-end">
+          <div className="flex items-center gap-3 flex-wrap justify-end">
+            <Companion run={run.id} bridge={bridge} />
             <Button
               variant="outline"
               size="sm"

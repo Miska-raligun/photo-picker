@@ -51,6 +51,23 @@ if ($SmokeTest) {
         if (!$app.WaitForExit(15000)) { $app.Kill($true); throw 'App did not close cleanly' }
     }
     if (Get-Process photo-pick-server -ErrorAction SilentlyContinue) { throw 'Orphaned service' }
+    # Exercise the installed binary in MCP mode, without an open desktop.
+    $env:PHOTO_PICK_MCP_ROOTS = Join-Path $env:TEMP 'PhotoPickFixture'
+    New-Item -ItemType Directory -Force $env:PHOTO_PICK_MCP_ROOTS | Out-Null
+    $fixture = Join-Path $env:PHOTO_PICK_MCP_ROOTS 'test.jpg'
+    $bmp.Save($fixture, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $frames = @(
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}'
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+        (@{jsonrpc='2.0'; id=3; method='tools/call'; params=@{name='score_photos'; arguments=@{paths=@($fixture)}}} | ConvertTo-Json -Depth 6 -Compress)
+    )
+    $responses = @($frames | & "$dir/photo-pick-server.exe" mcp | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+    $data = $responses[2].result.structuredContent
+    if ($responses.Count -ne 3 -or $data.photos[0].status -ne 'scored' -or $data.stage_b_groups -ne 1) {
+        throw "MCP score or bundled CLIP failed: $($responses | ConvertTo-Json -Depth 8)"
+    }
+    Write-Host "MCP received score $($data.photos[0].score)"
     Start-Process "$dir/unins000.exe" -ArgumentList '/VERYSILENT /NORESTART' -Wait
     if (Test-Path "$dir/PhotoPick.exe") { throw 'Uninstall failed' }
 }

@@ -28,3 +28,7 @@ Rust 单文件二进制（内嵌 React 界面），CLIP ViT-B/32 + YuNet 人脸�
 ## 隐私
 
 一切在本机运行。只有你主动触发 VLM 点评时，所选照片才会发给你自己配置的模型服务。
+
+## 摄影部联动
+
+[配置 Kagura 与其他 MCP 客户端，使用本地照片评分](docs/kagura-mcp.md)

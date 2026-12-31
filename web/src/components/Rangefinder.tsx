@@ -14,6 +14,14 @@ export function Rangefinder() {
         </svg>
         <span>✦　PHOTO CLUB　✦</span>
       </div>
+      <div className="mini-print">
+        <svg viewBox="0 0 120 112">
+          <rect width="120" height="112" fill="#f7a28b"/>
+          <circle cx="72" cy="46" r="28" fill="#ffdf70"/>
+          <path fill="#905568" d="M0 62L26 39 50 68 94 51 120 73V112H0Z"/>
+          <path fill="#544061" d="M0 63L48 81 80 74 120 53V112H0Z"/>
+        </svg>
+      </div>
       <svg className="club-girl" viewBox="0 0 210 270" fill="#ffe7ce" stroke="#261510" strokeWidth="5" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
             <defs><pattern id="plaid" width="18" height="18" patternUnits="userSpaceOnUse"><rect width="18" height="18" fill="#555974" stroke="none"/><path d="M4 0V18M0 4H18" stroke="#30304a" strokeWidth="6"/><path d="M12 0V18M0 12H18" stroke="#ccc5b7" strokeWidth="1"/></pattern></defs>
             <path d="M71 213l-5 39h21l5-38"/>

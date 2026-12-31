@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Aperture, Search, Images, Loader2, Palette, Settings as SettingsIcon } from "lucide-react";
+import { useBridge } from "./components/Companion";
 import { Rangefinder } from "./components/Rangefinder";
 import { ScanForm } from "./components/ScanForm";
 import { StyleStudio } from "./components/StyleStudio";
@@ -42,6 +43,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Top-level tool: culling (scan runs) or style extraction. Independent —
   // style extraction doesn't need a scan. Remembered per browser.
+  const bridge = useBridge();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [mode, setModeState] = useState<AppMode>(loadMode);
@@ -372,6 +374,9 @@ export default function App() {
             <>
               <section className={hasRuns ? "shoot compact" : "shoot"}>
                 <Rangefinder />
+                <div className="bridge-indicator" data-online={!!bridge?.online} title="mcp --kagura">
+                  {bridge?.online ? (zh ? "神乐在线" : "Kagura online") : (zh ? "神乐未连接" : "Kagura offline")}
+                </div>
                 <div className="shoot-copy">
                   <div className="eyebrow">{zh ? "★　放课后摄影部" : "★　PHOTO CLUB"}</div>
                   <h1>{zh ? "今天拍了什么？" : "What did you shoot?"}</h1>
@@ -420,7 +425,7 @@ export default function App() {
                   {visibleRuns.map((r, i) => (
                     <FadeUp key={r.id} delay={Math.min(i, 6) * 0.04}>
                       <ErrorBoundary resetKey={r.status.state}>
-                        <RunCard run={r} progress={progress.get(r.id) ?? null} onOpenDetail={() => setDetailRunId(r.id)} />
+                        <RunCard run={r} bridge={bridge} progress={progress.get(r.id) ?? null} onOpenDetail={() => setDetailRunId(r.id)} />
                       </ErrorBoundary>
                     </FadeUp>
                   ))}

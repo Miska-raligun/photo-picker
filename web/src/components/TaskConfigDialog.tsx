@@ -33,7 +33,7 @@ import { SliderInput } from "./SliderInput";
 import { PresetCard } from "./PresetCard";
 import { api } from "@/lib/api";
 import type { ExecutionProvider } from "@/lib/types";
-import { useM } from "@/lib/i18n";
+import { useI18n } from "@/lib/i18n";
 import { matchPreset, PRESETS, type PresetId, type PresetParams } from "@/lib/presets";
 import { toast } from "sonner";
 
@@ -52,7 +52,9 @@ export function TaskConfigDialog({
   files,
   onStarted,
 }: Props) {
-  const m = useM();
+  const { lang, m } = useI18n();
+  const [notify, setNotify] = useState(false);
+  useEffect(() => { if (!open) setNotify(false); }, [open]);
 
   // Engine knobs as separate state so the existing slider/input controls stay
   // readable; we project them into a PresetParams view for matching against
@@ -161,6 +163,7 @@ export function TaskConfigDialog({
         enable_face: enableFace,
         adaptive_thresholds: adaptiveThresholds,
         use_learned_weights: useLearned,
+        notify_kagura: notify,
         thumbnail_long_edge: thumbLongEdge,
         execution_provider: executionProvider,
         ...(files && files.length > 0 ? { files } : { root: source }),
@@ -262,6 +265,12 @@ export function TaskConfigDialog({
                 desc={m.scanForm.useLearnedDesc}
                 checked={useLearned}
                 onChange={setUseLearned}
+              />
+              <CheckboxRow
+                label={lang === "zh" ? "本次选完后请神乐点评" : "Ask Kagura after this scan"}
+                desc={lang === "zh" ? "仅分享数量和最多 5 组评分，不传文件名和原图。需配置 MCP，可能产生模型费用。" : "Counts and up to five scores only. Requires Kagura MCP. Model charges may apply."}
+                checked={notify}
+                onChange={setNotify}
               />
             </div>
           </section>

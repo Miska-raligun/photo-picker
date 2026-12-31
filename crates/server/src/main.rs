@@ -1,3 +1,4 @@
+mod mcp;
 use anyhow::Result;
 use photo_pick_server::{router, AppState};
 use std::net::SocketAddr;
@@ -7,6 +8,10 @@ async fn main() -> Result<()> {
     // Bridge the optional config file into PHOTO_PICK_* env vars before
     // anything reads them. Explicit env vars always win over the file.
     photo_pick_server::config::apply_config_file();
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "mcp") {
+        return mcp::run(&args[1..]).await;
+    }
 
     // Silence rawler's "Decoder has no preview image support" WARNs — we treat
     // them as expected (we always have an EXIF/byte-scan fallback). Override

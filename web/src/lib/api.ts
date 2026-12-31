@@ -43,7 +43,17 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
+export interface Bridge {
+  online: boolean;
+  cooldown: number;
+  events: Array<{ run: string; sent: number | null; opened: number | null; reply: string | null }>;
+}
+
 export const api = {
+  bridge: () => request<Bridge>("/api/companion"),
+  askKagura: (run: string) => request("/api/companion", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run }),
+  }),
   async scan(req: ScanRequest): Promise<{ run_id: string }> {
     return request("/api/scan", {
       method: "POST",

@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
 pub struct ScanRequest {
+    #[serde(default)]
+    pub notify_kagura: bool,
     /// Scan an entire directory. Mutually exclusive with `files`.
     pub root: Option<PathBuf>,
     /// Scan only this explicit list of file paths. Mutually exclusive with
@@ -363,6 +365,14 @@ pub async fn scan(
             stream: progress_stream_inner.clone(),
         };
         let result = pipeline.run_with_cancel(&sink, &cancel_for_blocking);
+        if req_for_task.notify_kagura {
+            if let Ok(out) = &result {
+                let data = crate::companion::summary(&out.report, &out.composition_picks);
+                if let Err(e) = crate::companion::enqueue(&run_id_for_blocking, data) {
+                    tracing::warn!(%e, "Kagura queue failed");
+                }
+            }
+        }
         // Send a terminal Done so SSE clients know to stop subscribing.
         progress_stream_inner.record(crate::state::ProgressEvent::Done {
             ok: result.is_ok(),

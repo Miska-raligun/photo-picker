@@ -170,11 +170,16 @@
 .studio-bar [role=tab] {border-radius:0;font-weight:800;padding:8px 18px}
 .studio-bar [aria-selected=true] {background:var(--ink);color:var(--sun)}
 .studio-main {padding-block:clamp(28px,5vh,56px) 50px}
-.shoot {background:linear-gradient(0deg,#ae6334 0 9px,#db9250 9px 50px,#261510 50px 53px,transparent 53px),
-  repeating-linear-gradient(90deg,#b62d39 0 28px,#8e1927 44px,#781326 57px,#b62d39 82px);
+.shoot {background:
+  linear-gradient(0deg,#b17b4e 0 8px,#ebbb7e 8px 49px,#261510 49px 52px,transparent 52px),
+  linear-gradient(115deg,transparent 52%,#fff6cc42 52% 64%,transparent 64% 69%,#fff6cc50 69% 73%,transparent 73%),
+  radial-gradient(#39665735 1px,transparent 1.4px) 0 0/13px 13px,#9dd6c4;
   position:relative;display:flex;align-items:center;min-height:398px;border:var(--line);border-radius:21px;
   box-shadow:0 6px var(--ink);overflow:hidden;padding:35px 4% 65px;isolation:isolate}
-.shoot::before {content:"";position:absolute;inset:0;z-index:-1;clip-path:polygon(72% 0,84% 0,100% 100%,50% 100%);background:linear-gradient(#fff5aa50,transparent)}
+.shoot::before {content:"";position:absolute;right:-1%;top:-68px;width:64%;height:132px;border-bottom:3px solid #543426;border-radius:50%;z-index:-1;transform:rotate(-4deg)}
+.bridge-indicator {position:absolute;bottom:13px;left:4%;font-weight:800;font-size:13px;color:var(--ink);display:flex;align-items:center;gap:7px}
+.bridge-indicator::before {content:"";border:2px solid var(--ink);border-radius:50%;width:13px;height:13px;background:#e3cfb6}
+.bridge-indicator[data-online=true]::before {background:#37d584}
 .shoot-copy {width:61%;padding:30px 3%;color:var(--ink);background:#fff4d6;border:var(--line);border-radius:18px;box-shadow:0 6px #261510,inset 0 -8px #efd094;position:relative}
 .shoot-copy::before {content:"";position:absolute;top:-14px;left:41%;height:26px;width:99px;transform:rotate(-4deg);background:repeating-linear-gradient(120deg,#6dd3bcdd 0 8px,#47b49cdd 8px 16px)}
 .eyebrow {font-size:15px;font-weight:900;color:#a81f2d;letter-spacing:2px}
@@ -189,7 +194,11 @@
 .club-art {position:absolute;right:1%;bottom:12px;width:36%;height:90%;pointer-events:none}
 .club-girl {position:absolute;bottom:0;right:0;height:88%;max-width:77%;overflow:visible;filter:drop-shadow(0 5px #35140a38)}
 .club-girl .jacket,.club-girl .sleeve {fill:#2c3250}
-.club-print {position:absolute;left:0;top:14%;width:51%;padding:9px 9px 0;background:#fff8e6;transform:rotate(-12deg);border:var(--line);box-shadow:0 5px var(--ink);text-align:center}
+.club-print {position:absolute;left:0;top:12%;width:48%;padding:9px 9px 0;background:#fff8e6;transform:rotate(-8deg);border:var(--line);box-shadow:0 5px var(--ink);text-align:center}
+.club-print::before,.mini-print::before {content:"";position:absolute;width:15px;height:39px;background:#e9a153;border:2px solid var(--ink);border-radius:4px;left:48%;top:-22px;box-shadow:inset 0 -10px #ca803b}
+.mini-print {position:absolute;right:12%;top:5%;background:#fff8e6;width:38%;border:var(--line);transform:rotate(11deg);padding:6px 6px 19px;box-shadow:0 4px var(--ink)}
+.mini-print svg {border:2px solid var(--ink)}
+.club-girl {height:77%;right:3%}
 .club-print svg {border:2px solid var(--ink)}
 .club-print span {display:block;font:900 10px/32px monospace;color:var(--ink);letter-spacing:1px}
 .workflow {display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin:37px 0}
@@ -199,7 +208,7 @@
 .workflow>div:nth-child(3) span {background:#ffac99}
 .workflow h2 {display:inline;font-weight:900;font-size:18px}
 .workflow p {margin-top:12px;color:var(--muted-foreground);font-size:14px;line-height:1.7}
-.compact {min-height:252px;padding-block:23px 39px}
+.compact {min-height:270px;padding-block:23px 60px}
 .compact h1 {font-size:28px}
 .compact .shoot-copy {padding-block:18px 26px}
 .compact .shoot-copy>.w-full {margin-top:16px}
@@ -207,11 +216,11 @@
 .compact .club-print {width:47%}
 .studio-main [data-slot=card] {border:var(--line);box-shadow:0 4px var(--ink)}
 @media(max-width:900px) {
- .shoot-copy {width:69%}.club-art {width:29%}.club-girl {max-width:100%}.club-print {display:none}
+ .shoot-copy {width:69%}.club-art {width:29%}.club-girl {max-width:100%}.club-print,.mini-print {display:none}
 }
 @media(max-width:740px) {
  .studio-bar [role=tablist] {order:3;width:100%}.studio-bar [role=tab] {flex:1;justify-content:center}
- .studio-bar {column-gap:4px}.shoot,.shoot.compact {padding:187px 12px 20px}
+ .studio-bar {column-gap:4px}.shoot,.shoot.compact {padding:187px 12px 63px}
  .shoot-copy {width:100%;padding:23px 12px}.workflow{grid-template-columns:1fr;gap:16px}
  .shoot .club-art {top:7px;left:50%;transform:translateX(-50%);width:235px;height:210px}
  .club-print {display:block}.club-girl {height:100%}

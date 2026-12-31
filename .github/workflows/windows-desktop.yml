@@ -1,7 +1,7 @@
 name: Windows desktop
 on:
   push:
-    branches: [desktop/windows]
+    branches: [desktop/windows, feature/photo-companion]
   workflow_dispatch:
 permissions:
   contents: read
