@@ -1,0 +1,57 @@
+name: Windows desktop
+on:
+  push:
+    branches: [desktop/windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build and test UI
+        working-directory: web
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Windows desktop
+        shell: bash
+        run: |
+          rm -f .cargo/config.toml
+          mkdir -p target/release/build/{examples,deps}
+          cargo build --locked --release -p photo-pick-server --features onnx-download
+          bash scripts/fetch_models.sh staging/photo-pick/models
+          cp target/release/photo-pick-server.exe staging/photo-pick/
+          cp -r LICENSES staging/photo-pick/
+      - name: Package and smoke-test installer
+        shell: pwsh
+        run: ./packaging/windows/build.ps1 -SmokeTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoPick-Windows-x64
+          path: staging/PhotoPick-Setup*.exe*
+          if-no-files-found: error
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: mkdir -p web/dist && cp web/index.html web/dist/
+      - run: cargo test --locked -p photo-pick-core -p photo-pick-server --no-default-features

@@ -29,3 +29,8 @@ Cargo.lock.bak
 # OS
 .DS_Store
 Thumbs.db
+
+/staging/
+/packaging/windows/bin/
+/packaging/windows/obj/
+/packaging/windows/PhotoPick.ico

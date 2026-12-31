@@ -51,6 +51,9 @@ async fn main() -> Result<()> {
             return Err(anyhow::anyhow!("bind {addr}: {e}"));
         }
     };
+    if std::env::var_os("PHOTO_PICK_DESKTOP").is_some() {
+        println!("PHOTO_PICK_READY");
+    }
     println!("photo-pick server listening on http://{addr}");
     // Graceful shutdown on Ctrl+C / SIGTERM: stop accepting connections, let
     // in-flight requests finish, flip every scan's cancellation flag so
@@ -66,6 +69,11 @@ async fn main() -> Result<()> {
 }
 
 async fn shutdown_signal() {
+    // The desktop host owns the write end. EOF also covers a crashed host.
+    if std::env::var_os("PHOTO_PICK_DESKTOP").is_some() {
+        let _ = tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new())).await;
+        return;
+    }
     let ctrl_c = async {
         tokio::signal::ctrl_c().await.expect("install Ctrl+C handler");
     };
