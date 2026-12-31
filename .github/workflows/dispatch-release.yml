@@ -1,0 +1,17 @@
+name: Dispatch PhotoPick v0.16.0
+on:
+  push:
+    branches: [release/v0.16.0]
+    paths: [.github/workflows/dispatch-release.yml]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "840fc9e8abc3b0743cd0af781af74bc61c30a35a"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag=v0.16.0
