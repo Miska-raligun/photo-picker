@@ -8,6 +8,10 @@
 
 ![挑选结果：24 张进，留 16 张，淘汰 8 张](docs/screenshots/photopick-run.jpg)
 
+## 下载
+
+最新版 [v0.16.1](https://github.com/Miska-raligun/photo-picker/releases/tag/v0.16.1)：Windows 安装包（`PhotoPick-Lite-0.16.1-x64.exe` / `PhotoPick-Models-0.16.1-x64.exe`），以及 Linux、macOS（Apple 芯片）压缩包，都在 [Releases](https://github.com/Miska-raligun/photo-picker/releases) 页，每个文件附 `.sha256` 校验文件。
+
 ## 它做什么
 
 - **两阶段挑选**：先把连拍的近重复照片分组，每组按锐度、曝光、睁眼情况选出最优；再按构图相似度重组，用美学+人脸权重选出最终保留集
